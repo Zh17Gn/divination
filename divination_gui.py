@@ -30,6 +30,17 @@ else:
     BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "divination.db"
 
+
+def resource_path(name):
+    """读取打包时一起打进去的资源（如图标）。"""
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        candidate = Path(base) / name
+        if candidate.exists():
+            return candidate
+    return BASE_DIR / name
+
+
 FONT_TITLE = ("Microsoft YaHei", 18, "bold")
 FONT_SUB = ("Microsoft YaHei", 10)
 FONT_BODY = ("Microsoft YaHei", 10)
@@ -106,8 +117,16 @@ class DivinationApp:
         self.conn = init_db()
         self.root.title("每日算卦 · 六爻铜钱")
         self.root.geometry("1000x780")
-        self.root.minsize(900, 660)
+        self.root.minsize(760, 560)
         self.root.configure(bg=BG_PAPER)
+        # 窗口/任务栏图标（用 PNG 更可靠，ICO 在某些 Tk 版本上不生效）
+        icon_file = resource_path("app_icon.png")
+        if icon_file.exists():
+            try:
+                self._app_icon = tk.PhotoImage(file=str(icon_file))
+                self.root.iconphoto(True, self._app_icon)
+            except tk.TclError:
+                pass
 
         style = ttk.Style()
         style.theme_use("clam")
@@ -130,38 +149,40 @@ class DivinationApp:
     def build_ui(self):
         root = self.root
 
-        header = ttk.Frame(root, padding=(18, 14, 18, 6))
+        header = ttk.Frame(root, padding=(16, 10, 16, 2))
         header.pack(fill="x")
-        title_box = ttk.Frame(header)
-        title_box.pack(side="left", anchor="n")
-        ttk.Label(title_box, text="每日算卦", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(title_box, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+        ttk.Label(header, text="每日算卦", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
 
-        # 右上角吉凶徽章
-        self.fortune_badge = tk.Label(
-            header, text="未起卦", bg="#bdc3c7", fg="white",
-            font=("Microsoft YaHei", 13, "bold"), width=6, padx=8, pady=6,
-        )
-        self.fortune_badge.pack(side="right", anchor="n")
-        self.fortune_note_var = tk.StringVar(value="")
-        ttk.Label(header, textvariable=self.fortune_note_var, style="Sub.TLabel").pack(side="right", anchor="n", padx=(0, 10), pady=8)
-
-        input_bar = ttk.Frame(root, padding=(18, 8, 18, 2))
+        # 输入区：左侧为缩短的输入框，右侧原地显示吉凶
+        input_bar = ttk.Frame(root, padding=(16, 6, 16, 2))
         input_bar.pack(fill="x")
-        ttk.Label(input_bar, text="所问之事（可换行，Ctrl+Enter 起卦）：").pack(anchor="w")
-        question_frame = ttk.Frame(input_bar)
-        question_frame.pack(fill="x", pady=(4, 0))
+
+        q_area = ttk.Frame(input_bar)
+        q_area.pack(side="left", fill="x")
+        ttk.Label(q_area, text="所问之事（Ctrl+Enter 起卦）：").pack(anchor="w")
+        q_row = ttk.Frame(q_area)
+        q_row.pack(fill="x", pady=(3, 0))
         self.question_text = tk.Text(
-            question_frame, height=3, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
-            wrap=tk.WORD, relief="solid", bd=1, padx=8, pady=6,
+            q_row, height=2, width=42, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
+            wrap=tk.WORD, relief="solid", bd=1, padx=8, pady=4,
         )
-        q_scroll = ttk.Scrollbar(question_frame, orient="vertical", command=self.question_text.yview)
-        self.question_text.configure(yscrollcommand=q_scroll.set)
-        self.question_text.pack(side="left", fill="x", expand=True)
-        q_scroll.pack(side="right", fill="y")
+        self.question_text.pack(side="left")
         self.question_text.bind("<Control-Return>", lambda _e: self.cast())
-        self.cast_btn = ttk.Button(input_bar, text="起 一 卦", command=self.cast)
-        self.cast_btn.pack(anchor="e", pady=(6, 0))
+        self.cast_btn = ttk.Button(q_row, text="起卦", command=self.cast, width=8)
+        self.cast_btn.pack(side="left", padx=(8, 0))
+
+        # 吉凶徽章（放在输入框右侧，随窗口缩放始终可见）
+        fortune_box = ttk.Frame(input_bar)
+        fortune_box.pack(side="right", anchor="n", padx=(10, 0))
+        self.fortune_badge = tk.Label(
+            fortune_box, text="未起卦", bg="#bdc3c7", fg="white",
+            font=("Microsoft YaHei", 11, "bold"), width=5, padx=6, pady=3,
+        )
+        self.fortune_badge.pack(side="right")
+        self.fortune_note_var = tk.StringVar(value="")
+        ttk.Label(fortune_box, textvariable=self.fortune_note_var, style="Sub.TLabel",
+                  wraplength=160, justify="right").pack(side="right", padx=(0, 8))
 
         self.status_var = tk.StringVar()
         status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel", padding=(18, 0, 18, 8))
@@ -247,16 +268,20 @@ class DivinationApp:
         # AI 解读
         ai_frame = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(ai_frame, text="AI 解读")
+        # 工具栏拆成两行，窄窗口下按钮也不会被挤出可视区
         ai_bar = ttk.Frame(ai_frame)
-        ai_bar.pack(fill="x", pady=(0, 4))
+        ai_bar.pack(fill="x", pady=(0, 2))
         ttk.Label(ai_bar, text="模型：").pack(side="left")
         self.model_var = tk.StringVar()
-        self.model_combo = ttk.Combobox(ai_bar, textvariable=self.model_var, width=26, state="readonly")
-        self.model_combo.pack(side="left", padx=(0, 6))
-        ttk.Button(ai_bar, text="刷新", command=self.refresh_models, width=6).pack(side="left", padx=(0, 6))
-        self.ai_btn = ttk.Button(ai_bar, text="生成解读", command=self.generate_ai)
+        self.model_combo = ttk.Combobox(ai_bar, textvariable=self.model_var, width=22, state="readonly")
+        self.model_combo.pack(side="left", padx=(0, 6), fill="x", expand=True)
+        ttk.Button(ai_bar, text="刷新", command=self.refresh_models, width=6).pack(side="left")
+
+        ai_actions = ttk.Frame(ai_frame)
+        ai_actions.pack(fill="x", pady=(2, 4))
+        self.ai_btn = ttk.Button(ai_actions, text="生成解读", command=self.generate_ai, width=12)
         self.ai_btn.pack(side="left", padx=(0, 6))
-        ttk.Button(ai_bar, text="设置", command=self.open_ai_settings, width=6).pack(side="left")
+        ttk.Button(ai_actions, text="设置", command=self.open_ai_settings, width=8).pack(side="left")
 
         self.ai_status_var = tk.StringVar(value="")
         ttk.Label(ai_frame, textvariable=self.ai_status_var, style="Sub.TLabel").pack(anchor="w", pady=(0, 4))
