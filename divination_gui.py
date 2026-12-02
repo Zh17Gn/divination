@@ -143,6 +143,9 @@ class DivinationApp:
         self.build_ui()
         self.load_today()
         center_window(self.root)
+        # 窗口绘制完成后再调整初始分栏（必须在 map 之后，否则 sashpos 无效）
+        self.root.after(50, self._init_sash)
+        self.root.bind("<Configure>", self._on_window_resize)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ------------------------------------------------------------------ UI
@@ -159,7 +162,7 @@ class DivinationApp:
         input_bar.pack(fill="x")
 
         q_area = ttk.Frame(input_bar)
-        q_area.pack(side="left", fill="x")
+        q_area.pack(side="left")
         ttk.Label(q_area, text="所问之事（Ctrl+Enter 起卦）：").pack(anchor="w")
         q_row = ttk.Frame(q_area)
         q_row.pack(fill="x", pady=(3, 0))
@@ -172,17 +175,19 @@ class DivinationApp:
         self.cast_btn = ttk.Button(q_row, text="起卦", command=self.cast, width=8)
         self.cast_btn.pack(side="left", padx=(8, 0))
 
-        # 吉凶徽章（放在输入框右侧，随窗口缩放始终可见）
+        # 吉凶徽章：放在上方右半部分空白区居中，说明文字在下方
+        ttk.Frame(input_bar).pack(side="left", fill="x", expand=True)  # 弹性空白
         fortune_box = ttk.Frame(input_bar)
-        fortune_box.pack(side="right", anchor="n", padx=(10, 0))
+        fortune_box.pack(side="left", anchor="n")
+        ttk.Frame(input_bar).pack(side="left", fill="x", expand=True)  # 弹性空白
         self.fortune_badge = tk.Label(
             fortune_box, text="未起卦", bg="#bdc3c7", fg="white",
-            font=("Microsoft YaHei", 11, "bold"), width=5, padx=6, pady=3,
+            font=("Microsoft YaHei", 18, "bold"), width=7, padx=10, pady=8,
         )
-        self.fortune_badge.pack(side="right")
+        self.fortune_badge.pack()
         self.fortune_note_var = tk.StringVar(value="")
         ttk.Label(fortune_box, textvariable=self.fortune_note_var, style="Sub.TLabel",
-                  wraplength=160, justify="right").pack(side="right", padx=(0, 8))
+                  wraplength=200, justify="center").pack(pady=(3, 0))
 
         self.status_var = tk.StringVar()
         status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel", padding=(18, 0, 18, 8))
@@ -190,6 +195,7 @@ class DivinationApp:
 
         paned = ttk.PanedWindow(root, orient="horizontal")
         paned.pack(fill="both", expand=True, padx=18, pady=4)
+        self.paned = paned
 
         # 左栏：卦象图 + 基本信息 + 掷钱结果
         left = ttk.Frame(paned, style="Card.TFrame", padding=14)
@@ -253,17 +259,18 @@ class DivinationApp:
         list_frame.pack(fill="both", expand=True)
         cols = ("day", "time", "question", "main", "moving")
         self.daily_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14)
-        for key, (label, width) in {
-            "day": ("日期", 110), "time": ("起卦时间", 150),
-            "question": ("所问之事", 180), "main": ("本卦", 150), "moving": ("动爻", 60),
-        }.items():
-            self.daily_tree.heading(key, text=label)
-            self.daily_tree.column(key, width=width, anchor="w")
+        # 初始列宽；实际宽度在 Refresh 时按右栏可用宽度动态分配，保证表头不被截断
+        self._col_ratios = {"day": 0.24, "time": 0.29, "question": 0.21, "main": 0.16, "moving": 0.10}
+        self._col_labels = {"day": "日期", "time": "起卦时间", "question": "所问之事", "main": "本卦", "moving": "动爻"}
+        for key in cols:
+            self.daily_tree.heading(key, text=self._col_labels[key])
+            self.daily_tree.column(key, width=80, minwidth=40, anchor="w", stretch=False)
         sb = ttk.Scrollbar(list_frame, orient="vertical", command=self.daily_tree.yview)
         self.daily_tree.configure(yscrollcommand=sb.set)
         self.daily_tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.daily_tree.bind("<<TreeviewSelect>>", self.on_daily_select)
+        self._fit_columns()
 
         # AI 解读
         ai_frame = ttk.Frame(self.notebook, padding=6)
@@ -372,6 +379,34 @@ class DivinationApp:
             self.set_text(self.ai_text_widget, "起卦后可使用本地模型生成 AI 解读。")
             self.ai_status_var.set("先起卦，再生成解读")
         self.refresh_daily_list()
+
+    def _init_sash(self):
+        """窗口显示后设置初始分栏：左栏足够显示卦象，右栏留足列表空间。"""
+        try:
+            width = self.paned.winfo_width()
+            if width > 200:
+                # 左栏约 40%，其余给右栏；同时保证两边都有最小空间
+                sash = max(290, int(width * 0.40))
+                sash = min(sash, width - 330)
+                self.paned.sashpos(0, sash)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _fit_columns(self):
+        """把列表各列宽度按可用空间重新分配，避免表头被截断。"""
+        if not hasattr(self, "daily_tree"):
+            return
+        total = self.daily_tree.winfo_width()
+        if total < 100:
+            total = 380
+        # 每列至少能放下表头：按中文 14px/字 + 边距估算
+        mins = {"day": 58, "time": 84, "question": 60, "main": 48, "moving": 42}
+        extra = max(0, total - sum(mins.values()))
+        for key, ratio in self._col_ratios.items():
+            self.daily_tree.column(key, width=mins[key] + int(extra * ratio), anchor="w")
+
+    def _on_window_resize(self, _event=None):
+        self._fit_columns()
 
     def refresh_daily_list(self, select_day=None):
         self._loading_list = True
