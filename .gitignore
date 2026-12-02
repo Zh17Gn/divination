@@ -1,0 +1,23 @@
+# 个人卦象记录与本地配置（含隐私，不提交）
+divination.db
+divination.db-journal
+divination.db-wal
+divination.db-shm
+ai_config.json
+divination_history/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# PyInstaller 构建产物
+build/
+dist/
+*.spec
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+每日算卦 · 桌面窗口版
+
+功能：
+  1. 三枚铜钱六爻起卦，窗口化展示卦象、卦辞、动爻、变卦、互卦
+  2. 每日仅限一次（按本机日期限制，SQLite 唯一约束兜底）
+  3. 每次卦象与起卦时间自动存入 divination.db，可查历史
+  4. 自动生成每日建议（主卦 + 动爻位置 + 变卦趋势 + 互卦内情）
+
+运行：python divination_gui.py
+"""
+
+import json
+import sqlite3
+import sys
+import threading
+import tkinter as tk
+from datetime import date, datetime
+from pathlib import Path
+from tkinter import messagebox, scrolledtext, ttk
+
+import ai_interpreter as ai
+import daily_divination as dd
+
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "divination.db"
+
+FONT_TITLE = ("Microsoft YaHei", 18, "bold")
+FONT_SUB = ("Microsoft YaHei", 10)
+FONT_BODY = ("Microsoft YaHei", 10)
+FONT_SMALL = ("Microsoft YaHei", 9)
+FONT_BIG = ("Microsoft YaHei", 13, "bold")
+
+BG_PAPER = "#fdf7e8"
+BG_CARD = "#fffdf6"
+FG_TEXT = "#2c3e50"
+FG_MUTED = "#7f8c8d"
+ACCENT = "#b8860b"
+MOVING = "#c0392b"
+
+
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS readings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            question TEXT,
+            main_no INTEGER,
+            main_name TEXT,
+            moving_count INTEGER,
+            payload TEXT NOT NULL,
+            full_text TEXT NOT NULL,
+            ai_text TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    # 兼容旧数据库：补上 ai_text 列
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(readings)")}
+    if "ai_text" not in columns:
+        conn.execute("ALTER TABLE readings ADD COLUMN ai_text TEXT NOT NULL DEFAULT ''")
+    conn.commit()
+    return conn
+
+
+def serialize(data):
+    """把卦象数据转成可存 JSON 的字典。"""
+    out = dict(data)
+    dt = out.get("datetime")
+    out["datetime"] = dt.isoformat() if hasattr(dt, "isoformat") else str(dt)
+    return out
+
+
+def center_window(win, parent=None):
+    win.update_idletasks()
+    w, h = win.winfo_width(), win.winfo_height()
+    if parent:
+        px, py = parent.winfo_x(), parent.winfo_y()
+        pw, ph = parent.winfo_width(), parent.winfo_height()
+        x, y = px + (pw - w) // 2, py + (ph - h) // 2
+    else:
+        x = (win.winfo_screenwidth() - w) // 2
+        y = (win.winfo_screenheight() - h) // 2
+    win.geometry(f"+{max(0, x)}+{max(0, y)}")
+
+
+class DivinationApp:
+    def __init__(self, root):
+        self.root = root
+        self.conn = init_db()
+        self.root.title("每日算卦 · 六爻铜钱")
+        self.root.geometry("1000x780")
+        self.root.minsize(900, 660)
+        self.root.configure(bg=BG_PAPER)
+
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TFrame", background=BG_PAPER)
+        style.configure("Card.TFrame", background=BG_CARD, relief="groove")
+        style.configure("TLabel", background=BG_PAPER, foreground=FG_TEXT, font=FONT_BODY)
+        style.configure("Title.TLabel", background=BG_PAPER, foreground=FG_TEXT, font=FONT_TITLE)
+        style.configure("Sub.TLabel", background=BG_PAPER, foreground=FG_MUTED, font=FONT_SUB)
+        style.configure("Heading.TLabel", background=BG_CARD, foreground=ACCENT, font=FONT_BIG)
+        style.configure("TButton", font=FONT_BODY, padding=6)
+        style.configure("TNotebook", background=BG_PAPER)
+        style.configure("TNotebook.Tab", font=FONT_BODY, padding=(12, 6))
+
+        self.build_ui()
+        self.load_today()
+        center_window(self.root)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ------------------------------------------------------------------ UI
+    def build_ui(self):
+        root = self.root
+
+        header = ttk.Frame(root, padding=(18, 14, 18, 6))
+        header.pack(fill="x")
+        ttk.Label(header, text="每日算卦", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+
+        input_bar = ttk.Frame(root, padding=(18, 8, 18, 6))
+        input_bar.pack(fill="x")
+        ttk.Label(input_bar, text="所问之事：").pack(side="left")
+        self.question_var = tk.StringVar()
+        self.entry = ttk.Entry(input_bar, textvariable=self.question_var, font=FONT_BODY)
+        self.entry.pack(side="left", fill="x", expand=True, padx=(6, 10))
+        self.entry.bind("<Return>", lambda _e: self.cast())
+        self.cast_btn = ttk.Button(input_bar, text="起 一 卦", command=self.cast)
+        self.cast_btn.pack(side="left")
+
+        self.status_var = tk.StringVar()
+        status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel", padding=(18, 0, 18, 8))
+        status.pack(fill="x")
+
+        paned = ttk.PanedWindow(root, orient="horizontal")
+        paned.pack(fill="both", expand=True, padx=18, pady=4)
+
+        # 左栏：卦象图 + 基本信息 + 掷钱结果
+        left = ttk.Frame(paned, style="Card.TFrame", padding=14)
+        paned.add(left, weight=1)
+
+        ttk.Label(left, text="本 卦", style="Heading.TLabel").pack(anchor="w")
+        self.canvas = tk.Canvas(left, width=300, height=210, bg=BG_CARD, highlightthickness=0)
+        self.canvas.pack(pady=(6, 4))
+
+        self.hex_title = tk.StringVar(value="尚未起卦")
+        tk.Label(left, textvariable=self.hex_title, bg=BG_CARD, fg=FG_TEXT,
+                 font=FONT_BIG, wraplength=300, justify="center").pack()
+        self.hex_judgment = tk.StringVar(value="")
+        tk.Label(left, textvariable=self.hex_judgment, bg=BG_CARD, fg=FG_MUTED,
+                 font=FONT_SMALL, wraplength=300, justify="center").pack(pady=(4, 8))
+
+        self.other_var = tk.StringVar(value="")
+        tk.Label(left, textvariable=self.other_var, bg=BG_CARD, fg=FG_TEXT,
+                 font=FONT_SMALL, wraplength=300, justify="left").pack(anchor="w", pady=(0, 8))
+
+        ttk.Label(left, text="掷钱记录（自下而上）", style="Sub.TLabel").pack(anchor="w")
+        self.toss_text = scrolledtext.ScrolledText(left, height=8, font=FONT_SMALL,
+                                                   bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
+                                                   relief="flat", padx=8, pady=6)
+        self.toss_text.pack(fill="both", expand=True)
+        self.toss_text.configure(state="disabled")
+
+        # 右栏：详解 / 建议 / 每日卦象 / AI 解读
+        right = ttk.Frame(paned, padding=(8, 0, 0, 0))
+        paned.add(right, weight=2)
+
+        self.notebook = ttk.Notebook(right)
+        self.notebook.pack(fill="both", expand=True)
+
+        detail_frame = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(detail_frame, text="卦爻详解")
+        self.detail_text = scrolledtext.ScrolledText(detail_frame, font=FONT_BODY,
+                                                     bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
+                                                     relief="flat", padx=12, pady=10)
+        self.detail_text.pack(fill="both", expand=True)
+        self.detail_text.configure(state="disabled")
+
+        advice_frame = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(advice_frame, text="每日建议")
+        self.advice_text = scrolledtext.ScrolledText(advice_frame, font=("Microsoft YaHei", 11),
+                                                     bg="#fffbe8", fg="#5d4b1f", wrap=tk.WORD,
+                                                     relief="flat", padx=14, pady=12,
+                                                     spacing1=4, spacing3=4)
+        self.advice_text.pack(fill="both", expand=True)
+        self.advice_text.configure(state="disabled")
+
+        # 每日卦象列表
+        daily_frame = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(daily_frame, text="每日卦象")
+        bar = ttk.Frame(daily_frame)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="返回今日", command=self.back_to_today).pack(side="left")
+        ttk.Label(bar, text="点击任意一行回看当日卦象与起卦时间", style="Sub.TLabel").pack(side="left", padx=10)
+
+        list_frame = ttk.Frame(daily_frame)
+        list_frame.pack(fill="both", expand=True)
+        cols = ("day", "time", "question", "main", "moving")
+        self.daily_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14)
+        for key, (label, width) in {
+            "day": ("日期", 110), "time": ("起卦时间", 150),
+            "question": ("所问之事", 180), "main": ("本卦", 150), "moving": ("动爻", 60),
+        }.items():
+            self.daily_tree.heading(key, text=label)
+            self.daily_tree.column(key, width=width, anchor="w")
+        sb = ttk.Scrollbar(list_frame, orient="vertical", command=self.daily_tree.yview)
+        self.daily_tree.configure(yscrollcommand=sb.set)
+        self.daily_tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.daily_tree.bind("<<TreeviewSelect>>", self.on_daily_select)
+
+        # AI 解读
+        ai_frame = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(ai_frame, text="AI 解读")
+        ai_bar = ttk.Frame(ai_frame)
+        ai_bar.pack(fill="x", pady=(0, 4))
+        ttk.Label(ai_bar, text="模型：").pack(side="left")
+        self.model_var = tk.StringVar()
+        self.model_combo = ttk.Combobox(ai_bar, textvariable=self.model_var, width=26, state="readonly")
+        self.model_combo.pack(side="left", padx=(0, 6))
+        ttk.Button(ai_bar, text="刷新", command=self.refresh_models, width=6).pack(side="left", padx=(0, 6))
+        self.ai_btn = ttk.Button(ai_bar, text="生成解读", command=self.generate_ai)
+        self.ai_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(ai_bar, text="设置", command=self.open_ai_settings, width=6).pack(side="left")
+
+        self.ai_status_var = tk.StringVar(value="")
+        ttk.Label(ai_frame, textvariable=self.ai_status_var, style="Sub.TLabel").pack(anchor="w", pady=(0, 4))
+        self.ai_text_widget = scrolledtext.ScrolledText(ai_frame, font=FONT_BODY,
+                                                        bg="#f2f8fb", fg=FG_TEXT, wrap=tk.WORD,
+                                                        relief="flat", padx=14, pady=12,
+                                                        spacing1=4, spacing3=4)
+        self.ai_text_widget.pack(fill="both", expand=True)
+        self.ai_text_widget.configure(state="disabled")
+
+        self.current_data = None
+        self.refresh_models()
+
+        bottom = ttk.Frame(root, padding=(18, 8, 18, 14))
+        bottom.pack(fill="x")
+        ttk.Button(bottom, text="历史卦象", command=self.show_history).pack(side="left")
+        ttk.Button(bottom, text="复制建议", command=self.copy_advice).pack(side="left", padx=8)
+        ttk.Button(bottom, text="退 出", command=self.on_close).pack(side="right")
+        ttk.Label(bottom, text="每日一卦 · 数据保存在本机 divination.db", style="Sub.TLabel").pack(side="right", padx=12)
+
+    # ------------------------------------------------------------- 绘制卦象
+    def draw_hexagram(self, lines, moving):
+        c = self.canvas
+        c.delete("all")
+        w, h = 300, 210
+        row_h = h / 7
+        line_w = 150
+        for row, idx in enumerate(range(5, -1, -1)):
+            y = row_h * (row + 0.8)
+            yang = lines[idx] == 1
+            move = moving[idx]
+            color = MOVING if move else (ACCENT if yang else FG_TEXT)
+            width = 6 if move else 4
+            left, right = (w - line_w) / 2, (w + line_w) / 2
+            if yang:
+                c.create_line(left, y, right, y, fill=color, width=width)
+            else:
+                gap = 18
+                seg = (line_w - gap) / 2
+                c.create_line(left, y, left + seg, y, fill=color, width=width)
+                c.create_line(right - seg, y, right, y, fill=color, width=width)
+            tag = f"第{idx + 1}爻" + (" ●动" if move else "")
+            c.create_text(right + 14, y, text=tag, anchor="w", fill=color, font=FONT_SMALL)
+
+    # --------------------------------------------------------------- 数据层
+    def today_row(self):
+        return self.conn.execute(
+            "SELECT payload, full_text, ai_text FROM readings WHERE day = ?", (date.today().isoformat(),)
+        ).fetchone()
+
+    def save_reading(self, data, full_text):
+        now = data["datetime"]
+        self.conn.execute("""
+            INSERT INTO readings (day, created_at, question, main_no, main_name,
+                                  moving_count, payload, full_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            now.strftime("%Y-%m-%d"),
+            now.strftime("%Y-%m-%d %H:%M:%S"),
+            data.get("question", ""),
+            data["main_no"],
+            dd.HEXAGRAMS[data["main_no"] - 1][2],
+            sum(data["moving"]),
+            json.dumps(serialize(data), ensure_ascii=False),
+            full_text,
+        ))
+        self.conn.commit()
+
+    def load_today(self):
+        row = self.today_row()
+        if row:
+            data = json.loads(row[0])
+            data["datetime"] = datetime.fromisoformat(data["datetime"])
+            self.render(data, row[1], today=True, ai_text=row[2])
+        else:
+            self.current_data = None
+            self.cast_btn.configure(state="normal")
+            self.entry.configure(state="normal")
+            self.status_var.set(f"{date.today().strftime('%Y-%m-%d')} · 今日尚未起卦，可以起一卦")
+            self.draw_hexagram([0] * 6, [False] * 6)
+            self.hex_title.set("尚未起卦")
+            self.hex_judgment.set("输入所问之事（可留空），点击「起一卦」")
+            self.other_var.set("")
+            self.set_text(self.toss_text, "")
+            self.set_text(self.detail_text, "今日尚未起卦。\n\n起卦后将在此显示卦辞、动爻爻辞、变卦与互卦。")
+            self.set_text(self.advice_text, "今日建议将在起卦后生成。")
+            self.set_text(self.ai_text_widget, "起卦后可使用本地模型生成 AI 解读。")
+            self.ai_status_var.set("先起卦，再生成解读")
+        self.refresh_daily_list()
+
+    def refresh_daily_list(self, select_day=None):
+        self._loading_list = True
+        self.daily_tree.delete(*self.daily_tree.get_children())
+        rows = self.conn.execute("""
+            SELECT day, created_at, question, main_name, moving_count
+            FROM readings ORDER BY day DESC
+        """).fetchall()
+        for row in rows:
+            self.daily_tree.insert("", "end", iid=row[0], values=row)
+        if select_day and self.daily_tree.exists(select_day):
+            self.daily_tree.selection_set(select_day)
+            self.daily_tree.see(select_day)
+        self._loading_list = False
+
+    def on_daily_select(self, _event=None):
+        if getattr(self, "_loading_list", False):
+            return
+        item = self.daily_tree.focus()
+        if not item:
+            return
+        row = self.conn.execute(
+            "SELECT payload, full_text, ai_text FROM readings WHERE day = ?", (item,)
+        ).fetchone()
+        if not row:
+            return
+        data = json.loads(row[0])
+        dt = data["datetime"]
+        data["datetime"] = datetime.fromisoformat(dt) if isinstance(dt, str) else dt
+        self.render(data, row[1], today=(item == date.today().isoformat()), ai_text=row[2])
+
+    def back_to_today(self):
+        self.load_today()
+        self.notebook.select(0)
+
+    # --------------------------------------------------------------- 展示层
+    @staticmethod
+    def set_text(widget, text):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def render(self, data, full_text, today=False, ai_text=None):
+        lines, moving = data["lines"], data["moving"]
+        main_no = data["main_no"]
+        _u, _l, main_name, judgment, _yao = dd.HEXAGRAMS[main_no - 1]
+        symbol = chr(0x4DC0 + main_no - 1)
+
+        self.draw_hexagram(lines, moving)
+        self.hex_title.set(f"第{main_no}卦  {symbol} {main_name}")
+        self.hex_judgment.set(f"卦辞：{judgment}")
+
+        changed_no, mutual_no = data["changed_no"], data["mutual_no"]
+        parts = []
+        if changed_no:
+            cname = dd.HEXAGRAMS[changed_no - 1][2]
+            parts.append(f"变卦：第{changed_no}卦 {cname}")
+        else:
+            parts.append("变卦：无（六爻皆静）")
+        mname = dd.HEXAGRAMS[mutual_no - 1][2]
+        parts.append(f"互卦：第{mutual_no}卦 {mname}")
+        parts.append(f"动爻：{sum(moving)} 个" + ("（○阳动 / ●标记）" if any(moving) else ""))
+        self.other_var.set("\n".join(parts))
+
+        toss_lines = []
+        for i, toss in enumerate(data["tosses"]):
+            toss_lines.append(f"  第{i + 1}爻：{toss['faces']} = {toss['total']}   {toss['desc']}")
+        self.set_text(self.toss_text, "\n".join(toss_lines))
+        self.set_text(self.detail_text, full_text)
+        self.set_text(self.advice_text, dd.generate_advice(data))
+        self.current_data = data
+
+        dt = data["datetime"]
+        day = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)[:10]
+        if ai_text is None:
+            row = self.conn.execute("SELECT ai_text FROM readings WHERE day = ?", (day,)).fetchone()
+            ai_text = row[0] if row else ""
+        self.set_text(self.ai_text_widget, ai_text or "尚未生成 AI 解读，点击「生成解读」调用本地模型。")
+
+        ts_str = dt.strftime("%Y-%m-%d %H:%M:%S") if hasattr(dt, "strftime") else str(dt)
+        has_today = self.today_row() is not None
+        if today:
+            self.status_var.set(f"今日已起卦 · {ts_str} · 明日零点后可再次起卦")
+        else:
+            self.status_var.set(f"正在查看历史卦象 · {ts_str}")
+        self.cast_btn.configure(state=("disabled" if has_today else "normal"))
+        self.entry.configure(state=("disabled" if has_today else "normal"))
+        self.ai_btn.configure(state="normal", text="生成解读")
+        self.ai_status_var.set("可调用本地模型解读此卦")
+
+    # --------------------------------------------------------------- 动作
+    def cast(self):
+        if self.today_row():
+            messagebox.showinfo("每日一卦", "今天已经起过卦了，请明天再来。\n可在「历史卦象」中回看过往卦象。")
+            self.load_today()
+            return
+
+        question = self.question_var.get().strip()
+        data = dd.compute_reading(question)
+        full_text = dd.format_reading(data)
+
+        try:
+            self.save_reading(data, full_text)
+        except sqlite3.IntegrityError:
+            messagebox.showinfo("每日一卦", "今天已经起过卦了。")
+            self.load_today()
+            return
+
+        self.render(data, full_text, today=True, ai_text="")
+        self.refresh_daily_list(select_day=data["datetime"].strftime("%Y-%m-%d"))
+        messagebox.showinfo("起卦完成", f"今日卦象：{dd.HEXAGRAMS[data['main_no'] - 1][2]}\n建议已生成，可查看「每日建议」，或用本地模型生成 AI 解读。")
+
+    def copy_advice(self):
+        text = self.advice_text.get("1.0", "end").strip()
+        if not text or "将在起卦后生成" in text:
+            messagebox.showinfo("提示", "还没有可复制的建议。")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        messagebox.showinfo("已复制", "每日建议已复制到剪贴板。")
+
+    # ------------------------------------------------------------- AI 解读
+    def refresh_models(self):
+        cfg = ai.load_config()
+        models = ai.list_models(cfg["base_url"])
+        if models:
+            self.model_combo.configure(values=models, state="readonly")
+            self.model_var.set(cfg["model"] if cfg["model"] in models else models[0])
+            self.ai_status_var.set(f"已连接本地模型服务，发现 {len(models)} 个模型")
+        else:
+            self.model_combo.configure(state="normal")
+            self.model_var.set(cfg["model"])
+            self.ai_status_var.set("未连接模型服务；请确认 Ollama 已启动，或在「设置」中修改地址")
+
+    def generate_ai(self):
+        data = self.current_data
+        if data is None:
+            messagebox.showinfo("提示", "请先起卦，或先从「每日卦象」中选择一天。")
+            return
+        dt = data["datetime"]
+        day = dt.strftime("%Y-%m-%d") if hasattr(dt, "strftime") else str(dt)[:10]
+        model = self.model_var.get().strip()
+        config = {"model": model} if model else None
+
+        self.ai_btn.configure(state="disabled", text="生成中…")
+        self.ai_status_var.set("正在请求本地模型，请稍候……")
+
+        def worker():
+            try:
+                text = ai.interpret(
+                    data, config,
+                    progress=lambda msg: self.root.after(0, lambda m=msg: self.ai_status_var.set(m)),
+                )
+                self.root.after(0, lambda t=text: self.on_ai_done(t, day))
+            except Exception as exc:  # noqa: BLE001 - 需要把所有异常反馈到界面
+                self.root.after(0, lambda e=str(exc): self.on_ai_error(e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def on_ai_done(self, text, day):
+        self.set_text(self.ai_text_widget, text)
+        self.conn.execute("UPDATE readings SET ai_text = ? WHERE day = ?", (text, day))
+        self.conn.commit()
+        self.ai_btn.configure(state="normal", text="重新生成")
+        self.ai_status_var.set("解读已生成并保存")
+
+    def on_ai_error(self, err):
+        self.ai_btn.configure(state="normal", text="生成解读")
+        self.ai_status_var.set("生成失败")
+        messagebox.showerror("AI 解读失败", err)
+
+    def open_ai_settings(self):
+        cfg = ai.load_config()
+        win = tk.Toplevel(self.root)
+        win.title("AI 模型设置")
+        win.geometry("480x250")
+        win.configure(bg=BG_PAPER)
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+
+        fields = [
+            ("服务地址", "base_url", cfg["base_url"]),
+            ("模型名称", "model", cfg["model"]),
+            ("温度", "temperature", str(cfg["temperature"])),
+            ("超时(秒)", "timeout", str(cfg["timeout"])),
+        ]
+        vars_ = {}
+        for row, (label, key, value) in enumerate(fields):
+            ttk.Label(frame, text=label + "：").grid(row=row, column=0, sticky="w", pady=6)
+            var = tk.StringVar(value=value)
+            ttk.Entry(frame, textvariable=var, width=42).grid(row=row, column=1, sticky="ew", pady=6)
+            vars_[key] = var
+
+        def apply():
+            try:
+                new_cfg = {
+                    "base_url": vars_["base_url"].get().strip() or "http://localhost:11434",
+                    "model": vars_["model"].get().strip() or "qwen2.5-coder:7b",
+                    "temperature": float(vars_["temperature"].get()),
+                    "timeout": int(vars_["timeout"].get()),
+                }
+            except ValueError:
+                messagebox.showerror("设置", "温度需为数字，超时需为整数。", parent=win)
+                return
+            ai.save_config(new_cfg)
+            self.refresh_models()
+            win.destroy()
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=len(fields), column=0, columnspan=2, pady=14)
+        ttk.Button(btn_frame, text="保存", command=apply).pack(side="left", padx=6)
+        ttk.Button(btn_frame, text="取消", command=win.destroy).pack(side="left")
+        center_window(win, self.root)
+
+    def show_history(self):
+        win = tk.Toplevel(self.root)
+        win.title("历史卦象")
+        win.geometry("720x460")
+        win.configure(bg=BG_PAPER)
+
+        cols = ("day", "time", "question", "main", "moving")
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill="both", expand=True)
+        tree = ttk.Treeview(frame, columns=cols, show="headings", height=16)
+        headings = {
+            "day": ("日期", 110), "time": ("起卦时间", 150),
+            "question": ("所问之事", 220), "main": ("本卦", 150), "moving": ("动爻", 60),
+        }
+        for key, (label, width) in headings.items():
+            tree.heading(key, text=label)
+            tree.column(key, width=width, anchor="w")
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        rows = self.conn.execute("""
+            SELECT day, created_at, question, main_name, moving_count, full_text
+            FROM readings ORDER BY day DESC
+        """).fetchall()
+        for row in rows:
+            tree.insert("", "end", values=row[:5], iid=row[0])
+
+        ttk.Label(win, text="双击一条记录查看完整卦象", style="Sub.TLabel", padding=(12, 0, 12, 10)).pack(anchor="w")
+
+        def on_double(_event):
+            item = tree.focus()
+            if not item:
+                return
+            rec = self.conn.execute(
+                "SELECT full_text FROM readings WHERE day = ?", (tree.item(item, "values")[0],)
+            ).fetchone()
+            if not rec:
+                return
+            detail = tk.Toplevel(win)
+            detail.title(f"卦象详情 · {tree.item(item, 'values')[0]}")
+            detail.geometry("760x640")
+            txt = scrolledtext.ScrolledText(detail, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
+                                            wrap=tk.WORD, padx=12, pady=10, relief="flat")
+            txt.pack(fill="both", expand=True)
+            txt.insert("1.0", rec[0])
+            txt.configure(state="disabled")
+            center_window(detail, win)
+
+        tree.bind("<Double-1>", on_double)
+        center_window(win, self.root)
+
+    def on_close(self):
+        try:
+            self.conn.close()
+        finally:
+            self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    DivinationApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
