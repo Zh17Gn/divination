@@ -36,6 +36,17 @@ FONT_BODY = ("Microsoft YaHei", 10)
 FONT_SMALL = ("Microsoft YaHei", 9)
 FONT_BIG = ("Microsoft YaHei", 13, "bold")
 
+# 吉凶徽章配色
+FORTUNE_STYLE = {
+    "大吉": ("#c0392b", "大吉"),
+    "吉": ("#d35400", "吉"),
+    "小吉": ("#b7950b", "小吉"),
+    "平": ("#5d6d7e", "平"),
+    "小凶": ("#7d6608", "小凶"),
+    "凶": ("#8e44ad", "凶"),
+    "大凶": ("#641220", "大凶"),
+}
+
 BG_PAPER = "#fdf7e8"
 BG_CARD = "#fffdf6"
 FG_TEXT = "#2c3e50"
@@ -121,18 +132,36 @@ class DivinationApp:
 
         header = ttk.Frame(root, padding=(18, 14, 18, 6))
         header.pack(fill="x")
-        ttk.Label(header, text="每日算卦", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+        title_box = ttk.Frame(header)
+        title_box.pack(side="left", anchor="n")
+        ttk.Label(title_box, text="每日算卦", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(title_box, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
 
-        input_bar = ttk.Frame(root, padding=(18, 8, 18, 6))
+        # 右上角吉凶徽章
+        self.fortune_badge = tk.Label(
+            header, text="未起卦", bg="#bdc3c7", fg="white",
+            font=("Microsoft YaHei", 13, "bold"), width=6, padx=8, pady=6,
+        )
+        self.fortune_badge.pack(side="right", anchor="n")
+        self.fortune_note_var = tk.StringVar(value="")
+        ttk.Label(header, textvariable=self.fortune_note_var, style="Sub.TLabel").pack(side="right", anchor="n", padx=(0, 10), pady=8)
+
+        input_bar = ttk.Frame(root, padding=(18, 8, 18, 2))
         input_bar.pack(fill="x")
-        ttk.Label(input_bar, text="所问之事：").pack(side="left")
-        self.question_var = tk.StringVar()
-        self.entry = ttk.Entry(input_bar, textvariable=self.question_var, font=FONT_BODY)
-        self.entry.pack(side="left", fill="x", expand=True, padx=(6, 10))
-        self.entry.bind("<Return>", lambda _e: self.cast())
+        ttk.Label(input_bar, text="所问之事（可换行，Ctrl+Enter 起卦）：").pack(anchor="w")
+        question_frame = ttk.Frame(input_bar)
+        question_frame.pack(fill="x", pady=(4, 0))
+        self.question_text = tk.Text(
+            question_frame, height=3, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
+            wrap=tk.WORD, relief="solid", bd=1, padx=8, pady=6,
+        )
+        q_scroll = ttk.Scrollbar(question_frame, orient="vertical", command=self.question_text.yview)
+        self.question_text.configure(yscrollcommand=q_scroll.set)
+        self.question_text.pack(side="left", fill="x", expand=True)
+        q_scroll.pack(side="right", fill="y")
+        self.question_text.bind("<Control-Return>", lambda _e: self.cast())
         self.cast_btn = ttk.Button(input_bar, text="起 一 卦", command=self.cast)
-        self.cast_btn.pack(side="left")
+        self.cast_btn.pack(anchor="e", pady=(6, 0))
 
         self.status_var = tk.StringVar()
         status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel", padding=(18, 0, 18, 8))
@@ -305,7 +334,8 @@ class DivinationApp:
         else:
             self.current_data = None
             self.cast_btn.configure(state="normal")
-            self.entry.configure(state="normal")
+            self.question_text.configure(state="normal")
+            self.update_fortune(None)
             self.status_var.set(f"{date.today().strftime('%Y-%m-%d')} · 今日尚未起卦，可以起一卦")
             self.draw_hexagram([0] * 6, [False] * 6)
             self.hex_title.set("尚未起卦")
@@ -351,6 +381,17 @@ class DivinationApp:
     def back_to_today(self):
         self.load_today()
         self.notebook.select(0)
+
+    def update_fortune(self, no=None):
+        """更新右上角吉凶徽章。"""
+        if no is None:
+            self.fortune_badge.configure(text="未起卦", bg="#bdc3c7")
+            self.fortune_note_var.set("")
+            return
+        level = dd.fortune_of(no)
+        color, _label = FORTUNE_STYLE.get(level, ("#5d6d7e", level))
+        self.fortune_badge.configure(text=level, bg=color)
+        self.fortune_note_var.set(dd.FORTUNE_NOTE.get(level, ""))
 
     # --------------------------------------------------------------- 展示层
     @staticmethod
@@ -404,7 +445,8 @@ class DivinationApp:
         else:
             self.status_var.set(f"正在查看历史卦象 · {ts_str}")
         self.cast_btn.configure(state=("disabled" if has_today else "normal"))
-        self.entry.configure(state=("disabled" if has_today else "normal"))
+        self.question_text.configure(state=("disabled" if has_today else "normal"))
+        self.update_fortune(main_no)
         self.ai_btn.configure(state="normal", text="生成解读")
         self.ai_status_var.set("可调用本地模型解读此卦")
 
@@ -415,7 +457,7 @@ class DivinationApp:
             self.load_today()
             return
 
-        question = self.question_var.get().strip()
+        question = self.question_text.get("1.0", "end").strip()
         data = dd.compute_reading(question)
         full_text = dd.format_reading(data)
 

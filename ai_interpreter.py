@@ -84,6 +84,7 @@ def build_prompt(data, advice_text):
         f"本卦：第{main_no}卦 {main_name}",
         f"上卦：{dd.trigram_desc(lines[3:6])}　下卦：{dd.trigram_desc(lines[0:3])}",
         f"卦辞：{judgment}",
+        f"吉凶倾向：{dd.fortune_of(main_no)}（{dd.FORTUNE_NOTE[dd.fortune_of(main_no)]}）",
         "",
         "六爻（自下而上）：",
     ]

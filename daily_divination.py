@@ -369,6 +369,33 @@ POSITION_ADVICE = [
     "事近终结，宜知进退，防盛极而衰。",
 ]
 
+# 吉凶等级：依据卦辞与《彖》《象》传统倾向做的粗略分级，仅供参考
+# 等级：大吉 / 吉 / 小吉 / 平 / 小凶 / 凶 / 大凶
+FORTUNE = [
+    "大吉", "吉", "平", "平", "吉", "凶", "平", "吉", "小吉", "平",
+    "大吉", "凶", "吉", "大吉", "吉", "吉", "吉", "平", "吉", "平",
+    "平", "小吉", "凶", "吉", "平", "吉", "平", "平", "凶", "吉",
+    "吉", "吉", "平", "平", "吉", "凶", "平", "小凶", "凶", "吉",
+    "小吉", "大吉", "平", "小凶", "吉", "吉", "凶", "平", "吉", "大吉",
+    "平", "平", "吉", "凶", "吉", "平", "平", "吉", "平", "平",
+    "吉", "小吉", "小吉", "平",
+]
+
+FORTUNE_NOTE = {
+    "大吉": "元亨之象，诸事顺遂",
+    "吉": "吉而无咎，可顺势而行",
+    "小吉": "小有利往，宜守正渐进",
+    "平": "无咎无誉，宜静观其变",
+    "小凶": "小有阻滞，宜谨慎自省",
+    "凶": "凶吝之象，宜退守防患",
+    "大凶": "险象丛生，宜止事静守",
+}
+
+
+def fortune_of(no):
+    """返回某卦的吉凶等级。"""
+    return FORTUNE[no - 1]
+
 
 def toss_one_line(rng: random.Random):
     """抛三枚铜钱，返回 (点数, 阴阳, 是否动爻, 三枚结果, 说明)。"""
@@ -505,7 +532,9 @@ def format_reading(data):
     result.extend(["", "【掷钱结果】自下而上，初爻先记"])
     for i, toss in enumerate(data["tosses"]):
         result.append(f"  第{i + 1}爻：{toss['faces']} = {toss['total']}  {toss['desc']}")
-    result.extend(["", format_hexagram_block(main_no, lines, moving, "本卦"), ""])
+    fortune = fortune_of(main_no)
+    result.extend(["", f"【吉凶】{fortune} —— {FORTUNE_NOTE[fortune]}", ""])
+    result.extend([format_hexagram_block(main_no, lines, moving, "本卦"), ""])
 
     if any(moving):
         result.append("【动爻爻辞】")
