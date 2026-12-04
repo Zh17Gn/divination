@@ -5,6 +5,7 @@ divination.db-wal
 divination.db-shm
 ai_config.json
 divination_history/
+logs/
 
 # Python 缓存
 __pycache__/

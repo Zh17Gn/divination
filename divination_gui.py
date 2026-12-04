@@ -15,6 +15,7 @@
 
 import json
 import math
+import os
 import sqlite3
 import sys
 import threading
@@ -32,6 +33,19 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "divination.db"
+# 后台日志：删除只打标记（软删除），记录仍留在数据库，同时追加一行到该文本日志
+LOG_DIR = BASE_DIR / "logs"
+DELETE_LOG = LOG_DIR / "deleted_readings.log"
+
+
+def log_event(text):
+    """把一次删除/恢复动作追加写入本机日志文件（失败不影响主流程）。"""
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(DELETE_LOG, "a", encoding="utf-8") as fp:
+            fp.write(text + "\n")
+    except OSError:
+        pass
 
 
 def resource_path(name):
@@ -131,6 +145,16 @@ def init_db():
                  "ON question_readings(day)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_question_time "
                  "ON question_readings(created_at DESC)")
+
+    # 软删除：删除只打时间标记，数据保留，界面查询时过滤掉
+    q_cols = {r[1] for r in conn.execute("PRAGMA table_info(question_readings)")}
+    if "deleted_at" not in q_cols:
+        conn.execute("ALTER TABLE question_readings ADD COLUMN deleted_at TEXT")
+    if "deleted_reason" not in q_cols:
+        conn.execute("ALTER TABLE question_readings "
+                     "ADD COLUMN deleted_reason TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_question_alive "
+                 "ON question_readings(deleted_at)")
 
     if not has_new:
         legacy = conn.execute(
@@ -242,82 +266,106 @@ class DivinationApp:
     def build_ui(self):
         root = self.root
 
-        header = ttk.Frame(root, padding=(16, 10, 16, 2))
+        # ---- 顶栏：左标题，右信息卡（公历 / 农历 / 月相节气 / 实时时钟）
+        header = ttk.Frame(root, padding=(18, 14, 18, 8))
         header.pack(fill="x")
         header_left = ttk.Frame(header)
         header_left.pack(side="left", anchor="n")
         ttk.Label(header_left, text="每日算卦", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header_left, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+        ttk.Label(header_left, text="易经六爻 · 三枚铜钱起卦 · 每日一卦",
+                  style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
 
-        # 右上角信息卡片：公历 / 农历 / 干支生肖 / 月相 / 节气 / 时辰 / 实时时钟
         info_card = tk.Frame(header, bg=BG_CARD, highlightbackground=ACCENT_LINE,
-                             highlightthickness=1, padx=12, pady=6)
+                             highlightthickness=1, padx=14, pady=8)
         info_card.pack(side="right", anchor="n")
+        info_card.columnconfigure(0, weight=1)
         self._info_vars = {
             key: tk.StringVar(value="")
-            for key in ("calendar", "lunar", "moon", "term", "clock")
+            for key in ("calendar", "clock", "lunar", "sky")
         }
         tk.Label(info_card, textvariable=self._info_vars["calendar"], bg=BG_CARD,
-                 fg=FG_TEXT, font=("Microsoft YaHei", 10, "bold"), anchor="w").pack(fill="x")
-        tk.Label(info_card, textvariable=self._info_vars["lunar"], bg=BG_CARD,
-                 fg=ACCENT, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
-        tk.Label(info_card, textvariable=self._info_vars["moon"], bg=BG_CARD,
-                 fg=FG_SUB, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
-        tk.Label(info_card, textvariable=self._info_vars["term"], bg=BG_CARD,
-                 fg=FG_SUB, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+                 fg=FG_TEXT, font=("Microsoft YaHei", 10, "bold")).grid(
+            row=0, column=0, sticky="w")
         tk.Label(info_card, textvariable=self._info_vars["clock"], bg=BG_CARD,
-                 fg=FG_MUTED, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+                 fg=FG_MUTED, font=FONT_SMALL).grid(row=0, column=1, sticky="e", padx=(18, 0))
+        tk.Label(info_card, textvariable=self._info_vars["lunar"], bg=BG_CARD,
+                 fg=ACCENT, font=FONT_SMALL).grid(row=1, column=0, columnspan=2,
+                                                  sticky="w", pady=(3, 0))
+        tk.Label(info_card, textvariable=self._info_vars["sky"], bg=BG_CARD,
+                 fg=FG_SUB, font=FONT_SMALL).grid(row=2, column=0, columnspan=2,
+                                                  sticky="w", pady=(2, 0))
         self._last_info_day = None
         self._tick_info()
 
-        # 输入区：第一行「每日一卦」按钮 + 吉凶徽章；第二行「所问之事」输入 + 按钮
-        input_bar = ttk.Frame(root, padding=(16, 6, 16, 2))
-        input_bar.pack(fill="x")
-        input_bar.columnconfigure(0, weight=0)
-        input_bar.columnconfigure(1, weight=1)
-        input_bar.columnconfigure(2, weight=0)
-        input_bar.columnconfigure(3, weight=1)
+        # ---- 控制台：一张卡片内并列三组（今日一卦 / 所问之事 / 当前吉凶）
+        console_wrap = ttk.Frame(root, padding=(18, 0, 18, 6))
+        console_wrap.pack(fill="x")
+        console = tk.Frame(console_wrap, bg=BG_CARD, highlightbackground=BORDER,
+                           highlightthickness=1, padx=16, pady=12)
+        console.pack(fill="x")
+        console.columnconfigure(0, weight=0, minsize=228)
+        console.columnconfigure(2, weight=1)
+        console.columnconfigure(4, weight=0, minsize=178)
 
-        # 第一行左：每日一卦（一键起卦，一天一次，无需输入）
-        daily_box = ttk.Frame(input_bar)
-        daily_box.grid(row=0, column=0, sticky="w")
-        self.daily_btn = ttk.Button(daily_box, text="✦ 每 日 一 卦", command=self.cast_daily,
-                                    style="Accent.TButton", width=15)
+        def group(parent, title, hint=""):
+            """控制台里的一组：顶部小标题（可带右侧提示）。"""
+            box = tk.Frame(parent, bg=BG_CARD)
+            head = tk.Frame(box, bg=BG_CARD)
+            head.pack(fill="x")
+            tk.Label(head, text=title, bg=BG_CARD, fg=FG_MUTED,
+                     font=("Microsoft YaHei", 9, "bold")).pack(side="left")
+            if hint:
+                tk.Label(head, text=hint, bg=BG_CARD, fg=FG_MUTED,
+                         font=FONT_SMALL).pack(side="right")
+            return box
+
+        # 组 1：每日一卦（一天一次，无需输入）
+        g_daily = group(console, "今 日 一 卦", "一天一次")
+        g_daily.grid(row=0, column=0, sticky="nsew")
+        d_row = tk.Frame(g_daily, bg=BG_CARD)
+        d_row.pack(anchor="w", pady=(8, 0))
+        self.daily_btn = ttk.Button(d_row, text="✦ 每 日 一 卦", command=self.cast_daily,
+                                    style="Accent.TButton")
         self.daily_btn.pack(side="left")
         self.daily_hint_var = tk.StringVar(value="")
-        ttk.Label(daily_box, textvariable=self.daily_hint_var, style="Sub.TLabel").pack(side="left", padx=(8, 0))
+        tk.Label(d_row, textvariable=self.daily_hint_var, bg=BG_CARD, fg=FG_MUTED,
+                 font=FONT_SMALL).pack(side="left", padx=(8, 0))
 
-        # 第一行右半空白区居中：吉凶徽章（说明文字在下方）
-        fortune_box = ttk.Frame(input_bar)
-        fortune_box.grid(row=0, column=2, sticky="n")
-        self.fortune_badge = tk.Label(
-            fortune_box, text="未起卦", bg="#bdb7ab", fg="white",
-            font=("Microsoft YaHei", 18, "bold"), width=7, padx=10, pady=8,
-            relief="groove", bd=2,
-        )
-        self.fortune_badge.pack()
-        self.fortune_note_var = tk.StringVar(value="")
-        ttk.Label(fortune_box, textvariable=self.fortune_note_var, style="Sub.TLabel",
-                  wraplength=200, justify="center").pack(pady=(3, 0))
+        tk.Frame(console, bg=BORDER, width=1).grid(row=0, column=1, sticky="ns", padx=18)
 
-        # 第二行：所问之事（随时可多次占问，跨整行）
-        q_area = ttk.Frame(input_bar)
-        q_area.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
-        ttk.Label(q_area, text="所问之事（输入后占问，不限次数；Ctrl+Enter 快捷占问）：").pack(anchor="w")
-        q_row = ttk.Frame(q_area)
-        q_row.pack(fill="x", pady=(3, 0))
+        # 组 2：所问之事（随时可多次占问）
+        g_q = group(console, "所 问 之 事", "随时可占 · Ctrl+Enter")
+        g_q.grid(row=0, column=2, sticky="nsew")
+        q_row = tk.Frame(g_q, bg=BG_CARD)
+        q_row.pack(fill="x", pady=(8, 0))
+        # 先放陪按钮（right），再放输入框，窄窗口下按钮才不会被挤压变形
+        self.question_btn = ttk.Button(q_row, text="起卦 →", command=self.cast_question)
+        self.question_btn.pack(side="right", anchor="n", padx=(8, 0))
         self.question_text = tk.Text(
-            q_row, height=2, width=42, font=FONT_BODY, bg=BG_SOFT, fg=FG_TEXT,
-            wrap=tk.WORD, relief="solid", bd=1, padx=8, pady=4,
-            highlightbackground=BORDER, highlightthickness=1,
+            q_row, height=2, width=12, font=FONT_BODY, bg=BG_SOFT, fg=FG_TEXT,
+            wrap=tk.WORD, relief="flat", bd=0, padx=8, pady=5,
+            highlightbackground=BORDER, highlightcolor=ACCENT_LINE, highlightthickness=1,
         )
-        self.question_text.pack(side="left")
+        self.question_text.pack(side="left", fill="x", expand=True)
         self.question_text.bind("<Control-Return>", lambda _e: self.cast_question())
-        self.question_btn = ttk.Button(q_row, text="按所问起卦 →", command=self.cast_question, width=13)
-        self.question_btn.pack(side="left", padx=(8, 0))
+
+        tk.Frame(console, bg=BORDER, width=1).grid(row=0, column=3, sticky="ns", padx=18)
+
+        # 组 3：当前吉凶（徽章 + 来源与说明）
+        g_f = group(console, "当 前 吉 凶")
+        g_f.grid(row=0, column=4, sticky="nsew")
+        self.fortune_badge = tk.Label(
+            g_f, text="未起卦", bg="#bdb7ab", fg="white",
+            font=("Microsoft YaHei", 14, "bold"), padx=16, pady=4,
+        )
+        self.fortune_badge.pack(pady=(8, 0))
+        self.fortune_note_var = tk.StringVar(value="")
+        tk.Label(g_f, textvariable=self.fortune_note_var, bg=BG_CARD, fg=FG_MUTED,
+                 font=FONT_SMALL, wraplength=168, justify="center").pack(pady=(4, 0))
 
         self.status_var = tk.StringVar()
-        status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel", padding=(18, 0, 18, 8))
+        status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel",
+                           padding=(20, 2, 20, 6))
         status.pack(fill="x")
 
         paned = ttk.PanedWindow(root, orient="horizontal")
@@ -459,7 +507,8 @@ class DivinationApp:
         ttk.Button(bottom, text="历史卦象", command=self.show_history).pack(side="left")
         ttk.Button(bottom, text="复制建议", command=self.copy_advice).pack(side="left", padx=8)
         ttk.Button(bottom, text="退 出", command=self.on_close).pack(side="right")
-        ttk.Label(bottom, text="每日一卦 / 所问之事 · 分表存储于本机 divination.db", style="Sub.TLabel").pack(side="right", padx=12)
+        ttk.Label(bottom, text="存于本机 · 删除的记录可在「删除日志」查看",
+                  style="Sub.TLabel").pack(side="right", padx=12)
 
     def build_list_tab(self, title, kind, hint):
         """创建一个历史列表页签（每日卦与所问之事各一个）。"""
@@ -476,6 +525,8 @@ class DivinationApp:
                        width=9).pack(side="right", padx=(6, 0))
             ttk.Button(bar, text="清空全部", command=self.clear_all_questions,
                        width=9).pack(side="right")
+            ttk.Button(bar, text="删除日志", command=self.show_delete_log,
+                       width=9).pack(side="right", padx=(0, 6))
 
         list_frame = ttk.Frame(frame)
         list_frame.pack(fill="both", expand=True)
@@ -497,7 +548,7 @@ class DivinationApp:
 
     # --------------------------------------------------------- 右上角时钟信息
     def _tick_info(self):
-        """每秒刷新右上角信息卡片（农历/月相/节气按天刷新，时钟每秒刷新）。"""
+        """每秒刷新右上角信息卡（农历/月相/节气按天刷新，时钟每秒刷新）。"""
         if not hasattr(self, "_info_vars"):
             return
         now = datetime.now()
@@ -505,23 +556,24 @@ class DivinationApp:
             self._last_info_day = now.date()
             try:
                 info = lc.daily_info(now)
+                _name, symbol, age, illum = lc.moon_info(now)
+                moon_txt = f"{symbol} {_name} · 月龄{age:.0f}天 · 亮{illum}%"
             except Exception:  # noqa: BLE001 - 信息卡片不影响核心起卦功能
-                info = {}
+                info, moon_txt = {}, ""
             self._info_vars["calendar"].set(
-                f"{info.get('date', '')} {info.get('weekday', '')}"
+                f"{info.get('date', '')} {info.get('weekday', '')}".strip()
             )
             self._info_vars["lunar"].set(
                 f"{info.get('lunar', '')} · {info.get('zodiac', '')}年 · {info.get('shichen', '')}"
             )
-            moon = info.get("moon", "")
-            self._info_vars["moon"].set(f"月相 {moon}" if moon else "")
+            sky = [part for part in (moon_txt,
+                                     info.get("term", "")) if part]
             term = info.get("term", "")
             days = info.get("days_to_next_term")
-            term_text = f"节气 {term}" if term else ""
-            if term_text and days is not None:
-                term_text += f" · 距下一节气 {days} 天"
-            self._info_vars["term"].set(term_text)
-        self._info_vars["clock"].set(f"现在 {now.strftime('%H:%M:%S')}")
+            if term and days is not None:
+                sky[-1] = f"{term} · 距下节气 {days} 天"
+            self._info_vars["sky"].set(" · ".join(sky))
+        self._info_vars["clock"].set(now.strftime("%H:%M:%S"))
         self.root.after(1000, self._tick_info)
 
     # ------------------------------------------------------------- 绘制卦象
@@ -769,13 +821,14 @@ class DivinationApp:
         self._fit_columns()
 
     def _fill_list(self, tree, kind, select_id=None):
-        """从对应表读取数据填入列表。"""
+        """从对应表读取数据填入列表（已删除的记录不再显示）。"""
         self._loading_list = True
         tree.delete(*tree.get_children())
         q_col = "question" if kind == "question" else "''"
+        alive = "WHERE deleted_at IS NULL" if kind == "question" else ""
         rows = self.conn.execute(
             f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
-            f"FROM {self._table(kind)} ORDER BY created_at DESC"
+            f"FROM {self._table(kind)} {alive} ORDER BY created_at DESC"
         ).fetchall()
         for rid, day, created_at, question, main_name, moving_count in rows:
             shown_q = question if (question or "").strip() else ("每日一卦" if kind == "daily" else "—")
@@ -793,6 +846,30 @@ class DivinationApp:
         self._fill_list(self.question_tree, "question", select_id)
 
     # ------------------------------------------------------------- 删除所问之事
+    def archive_questions(self, ids, reason="手动删除"):
+        """软删除：只打删除标记，数据仍留库里，界面不再显示；同时写入本机日志。"""
+        ids = [int(i) for i in ids]
+        if not ids:
+            return []
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        marks = ",".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"SELECT id, created_at, question, main_name, moving_count "
+            f"FROM question_readings WHERE id IN ({marks}) AND deleted_at IS NULL",
+            ids,
+        ).fetchall()
+        self.conn.execute(
+            f"UPDATE question_readings SET deleted_at = ?, deleted_reason = ? "
+            f"WHERE id IN ({marks}) AND deleted_at IS NULL",
+            [now, reason, *ids],
+        )
+        self.conn.commit()
+        for rid, created, question, main_name, moving in rows:
+            q = (question or "").replace("\n", " ").strip() or "—"
+            log_event(f"{now}\t删除 #{rid}\t起卦 {created}\t问：{q}\t"
+                      f"卦：{main_name}\t动爻 {moving}\t原因：{reason}")
+        return [row[0] for row in rows]
+
     def delete_selected_questions(self):
         """删除「所问之事」中选中的记录（支持多选），每日卦不受影响。"""
         if getattr(self, "_casting", False):
@@ -804,35 +881,36 @@ class DivinationApp:
         ids = [int(i) for i in items]
         if not messagebox.askyesno(
             "确认删除",
-            f"确定删除选中的 {len(ids)} 条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+            f"确定删除选中的 {len(ids)} 条所问之事记录吗？\n"
+            "删除后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+            "每日卦象不受影响。",
         ):
             return
-        placeholders = ",".join("?" for _ in ids)
-        self.conn.execute(
-            f"DELETE FROM question_readings WHERE id IN ({placeholders})", ids
-        )
-        self.conn.commit()
-        self._after_delete_questions(ids)
+        deleted = self.archive_questions(ids)
+        self._after_delete_questions(deleted)
 
     def clear_all_questions(self):
         """清空全部「所问之事」记录（带二次确认），每日卦不受影响。"""
         if getattr(self, "_casting", False):
             return
-        count = self.conn.execute("SELECT COUNT(*) FROM question_readings").fetchone()[0]
-        if not count:
+        ids = [r[0] for r in self.conn.execute(
+            "SELECT id FROM question_readings WHERE deleted_at IS NULL"
+        )]
+        if not ids:
             messagebox.showinfo("清空所问之事", "目前没有所问之事记录可清空。")
             return
         if not messagebox.askyesno(
             "确认清空",
-            f"确定清空全部 {count} 条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+            f"确定清空全部 {len(ids)} 条所问之事记录吗？\n"
+            "清空后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+            "每日卦象不受影响。",
         ):
             return
-        self.conn.execute("DELETE FROM question_readings")
-        self.conn.commit()
+        self.archive_questions(ids, reason="清空全部")
         self._after_delete_questions(None)
 
     def on_question_right_click(self, event):
-        """所问之事列表右键菜单：删除选中 / 清空全部。"""
+        """所问之事列表右键菜单：删除选中 / 清空全部 / 删除日志。"""
         item = self.question_tree.identify_row(event.y)
         if item:
             if item not in self.question_tree.selection():
@@ -844,6 +922,7 @@ class DivinationApp:
         menu.add_command(label="删除选中", command=self.delete_selected_questions)
         menu.add_separator()
         menu.add_command(label="清空全部", command=self.clear_all_questions)
+        menu.add_command(label="删除日志…", command=self.show_delete_log)
         menu.tk_popup(event.x_root, event.y_root)
 
     def _after_delete_questions(self, deleted_ids):
@@ -1010,7 +1089,7 @@ class DivinationApp:
         # 所问之事的输入框与按钮始终保持可用，随时可再次占问
         self.question_text.configure(state="normal")
         self.question_btn.configure(state="normal")
-        self.update_fortune(main_no, kind=kind, when=ts_str[:16])
+        self.update_fortune(main_no, kind=kind, when=ts_str[5:16])
         self.ai_btn.configure(state="normal", text="生成解读")
         self.ai_status_var.set("可调用本地模型解读此卦")
 
@@ -1178,7 +1257,7 @@ class DivinationApp:
     def show_history(self):
         win = tk.Toplevel(self.root)
         win.title("历史卦象")
-        win.geometry("720x460")
+        win.geometry("760x470")
         win.configure(bg=BG_PAPER)
 
         cols = ("kind", "day", "time", "question", "main", "moving")
@@ -1186,8 +1265,8 @@ class DivinationApp:
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=cols, show="headings", height=16)
         headings = {
-            "kind": ("类型", 90), "day": ("日期", 105), "time": ("起卦时间", 140),
-            "question": ("所问之事", 200), "main": ("本卦", 130), "moving": ("动爻", 60),
+            "kind": ("类型", 84), "day": ("日期", 100), "time": ("起卦时间", 138),
+            "question": ("所问之事", 190), "main": ("本卦", 122), "moving": ("动爻", 56),
         }
         for key, (label, width) in headings.items():
             tree.heading(key, text=label)
@@ -1197,21 +1276,30 @@ class DivinationApp:
         tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
-        rows = []
-        for kind in ("daily", "question"):
-            q_col = "question" if kind == "question" else "''"
-            for rec in self.conn.execute(
-                f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
-                f"FROM {self._table(kind)}"
-            ):
-                rows.append((kind, *rec))
-        rows.sort(key=lambda r: r[3], reverse=True)  # 按起卦时间倒序
-        for kind, rid, day, created_at, question, main_name, moving_count in rows:
-            kind_name = "每日卦" if kind == "daily" else "所问事"
-            shown_q = question if (question or "").strip() else "—"
-            tree.insert("", "end",
-                        values=(kind_name, day, created_at, shown_q, main_name, moving_count),
-                        iid=f"{kind}:{rid}")
+        def load_rows():
+            """读取未删除的记录（所问之事过滤掉已删除的）。"""
+            rows = []
+            for kind in ("daily", "question"):
+                q_col = "question" if kind == "question" else "''"
+                alive = "WHERE deleted_at IS NULL" if kind == "question" else ""
+                for rec in self.conn.execute(
+                    f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
+                    f"FROM {self._table(kind)} {alive}"
+                ):
+                    rows.append((kind, *rec))
+            rows.sort(key=lambda r: r[3], reverse=True)  # 按起卦时间倒序
+            return rows
+
+        def fill_tree():
+            tree.delete(*tree.get_children())
+            for kind, rid, day, created_at, question, main_name, moving_count in load_rows():
+                kind_name = "每日卦" if kind == "daily" else "所问事"
+                shown_q = question if (question or "").strip() else "—"
+                tree.insert("", "end",
+                            values=(kind_name, day, created_at, shown_q, main_name, moving_count),
+                            iid=f"{kind}:{rid}")
+
+        fill_tree()
 
         def on_double(_event):
             item = tree.focus()
@@ -1236,22 +1324,7 @@ class DivinationApp:
 
         def refresh_history():
             """删除后重建历史窗口列表。"""
-            tree.delete(*tree.get_children())
-            rows = []
-            for kind in ("daily", "question"):
-                q_col = "question" if kind == "question" else "''"
-                for rec in self.conn.execute(
-                    f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
-                    f"FROM {self._table(kind)}"
-                ):
-                    rows.append((kind, *rec))
-            rows.sort(key=lambda r: r[3], reverse=True)
-            for kind, rid, day, created_at, question, main_name, moving_count in rows:
-                kind_name = "每日卦" if kind == "daily" else "所问事"
-                shown_q = question if (question or "").strip() else "—"
-                tree.insert("", "end",
-                            values=(kind_name, day, created_at, shown_q, main_name, moving_count),
-                            iid=f"{kind}:{rid}")
+            fill_tree()
 
         def on_right_click(event):
             """右键菜单：仅「所问事」记录可删除。"""
@@ -1275,12 +1348,14 @@ class DivinationApp:
             if kind != "question":
                 return
             if not messagebox.askyesno(
-                "确认删除", "确定删除这条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+                "确认删除",
+                "确定删除这条所问之事记录吗？\n"
+                "删除后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+                "每日卦象不受影响。",
                 parent=win,
             ):
                 return
-            self.conn.execute("DELETE FROM question_readings WHERE id = ?", (rid,))
-            self.conn.commit()
+            self.archive_questions([rid], reason="历史窗口中删除")
             refresh_history()
             # 同步主界面的列表与当前显示
             self.refresh_question_list()
@@ -1294,10 +1369,133 @@ class DivinationApp:
                 else:
                     self._clear_current_reading()
 
+        top = ttk.Frame(win, padding=(12, 10, 12, 0))
+        top.pack(fill="x", before=frame)
+        ttk.Label(top, text="双击查看完整卦象 · 所问事记录可右键删除").pack(side="left")
+        ttk.Button(top, text="删除日志", command=self.show_delete_log,
+                   width=9).pack(side="right")
+
         tree.bind("<Double-1>", on_double)
         tree.bind("<Button-3>", on_right_click)
-        ttk.Label(win, text="双击查看完整卦象 · 所问事记录可右键删除", style="Sub.TLabel",
-                  padding=(12, 0, 12, 10)).pack(anchor="w")
+        center_window(win, self.root)
+
+    def _open_delete_log_file(self):
+        """用系统默认程序打开文字日志（没有则先创建），便于核对完整删除历史。"""
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            if not DELETE_LOG.exists():
+                DELETE_LOG.write_text("", encoding="utf-8")
+            if hasattr(os, "startfile"):
+                os.startfile(str(DELETE_LOG))  # noqa: S606 - 桌面程序打开本机日志
+            else:
+                raise OSError
+        except OSError:
+            messagebox.showinfo("日志文件", f"日志文件位置：\n{DELETE_LOG}")
+
+    def show_delete_log(self):
+        """删除日志：查看已从界面移除的所问之事（数据仍在库中，可恢复）。"""
+        win = tk.Toplevel(self.root)
+        win.title("删除日志 · 已删除的所问之事")
+        win.geometry("880x540")
+        win.configure(bg=BG_PAPER)
+
+        head = ttk.Frame(win, padding=(16, 12, 16, 6))
+        head.pack(fill="x")
+        ttk.Label(head, text="删 除 日 志", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(head, text="删除只是从界面隐藏，记录仍完整保存在本机数据库中；"
+                             "可在此查看全文或恢复。", style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
+
+        bar = ttk.Frame(win, padding=(16, 0, 16, 8))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="恢复选中", width=9,
+                   command=lambda: restore()).pack(side="left")
+        ttk.Button(bar, text="打开日志文件",
+                   command=self._open_delete_log_file).pack(side="left", padx=6)
+        ttk.Button(bar, text="刷新", width=7, command=lambda: fill()).pack(side="left")
+        ttk.Label(bar, text=str(DELETE_LOG), style="Sub.TLabel").pack(side="right")
+
+        frame = ttk.Frame(win, padding=(16, 0, 16, 10))
+        frame.pack(fill="both", expand=True)
+        cols = ("deleted", "created", "question", "main", "moving", "reason")
+        headings = {
+            "deleted": ("删除时间", 145), "created": ("起卦时间", 145),
+            "question": ("所问之事", 250), "main": ("本卦", 110),
+            "moving": ("动爻", 50), "reason": ("原因", 90),
+        }
+        tree = ttk.Treeview(frame, columns=cols, show="headings", height=15)
+        for key, (label, width) in headings.items():
+            tree.heading(key, text=label)
+            tree.column(key, width=width, anchor="w")
+        sb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        def fill():
+            tree.delete(*tree.get_children())
+            rows = self.conn.execute(
+                "SELECT id, deleted_at, created_at, question, main_name, moving_count, "
+                "deleted_reason FROM question_readings "
+                "WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC"
+            ).fetchall()
+            for rid, deleted_at, created, question, main_name, moving, reason in rows:
+                shown = (question or "").replace("\n", " ").strip() or "—"
+                tree.insert("", "end", iid=str(rid),
+                            values=(deleted_at, created, shown, main_name, moving, reason or ""))
+
+        def show_text(rid):
+            rec = self.conn.execute(
+                "SELECT full_text FROM question_readings WHERE id = ?", (rid,)
+            ).fetchone()
+            if not rec:
+                return
+            detail = tk.Toplevel(win)
+            detail.title("已删除记录 · 卦象详情")
+            detail.geometry("760x620")
+            txt = scrolledtext.ScrolledText(detail, font=FONT_BODY, bg=BG_CARD, fg=FG_SUB,
+                                            wrap=tk.WORD, padx=12, pady=10, relief="flat")
+            txt.pack(fill="both", expand=True)
+            txt.insert("1.0", rec[0])
+            txt.configure(state="disabled")
+            center_window(detail, win)
+
+        def restore(rids=None):
+            ids = list(rids) if rids else [int(i) for i in tree.selection()]
+            if not ids:
+                messagebox.showinfo("恢复记录", "请先在日志中选中要恢复的记录。", parent=win)
+                return
+            now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            marks = ",".join("?" for _ in ids)
+            self.conn.execute(
+                f"UPDATE question_readings SET deleted_at = NULL, deleted_reason = '' "
+                f"WHERE id IN ({marks})", ids
+            )
+            self.conn.commit()
+            for rid in ids:
+                log_event(f"{now}\t恢复 #{rid}\t记录已恢复到「所问之事」列表")
+            fill()
+            self.refresh_question_list()
+            self.status_var.set(f"已恢复 {len(ids)} 条所问之事记录，可在「所问之事」页签查看")
+
+        def on_right_click(event):
+            item = tree.identify_row(event.y)
+            if not item:
+                return
+            tree.focus(item)
+            tree.selection_set(item)
+            menu = tk.Menu(win, tearoff=0)
+            menu.add_command(label="查看全文", command=lambda: show_text(int(item)))
+            menu.add_command(label="恢复这条", command=lambda: restore([int(item)]))
+            menu.tk_popup(event.x_root, event.y_root)
+
+        def on_double(_event):
+            item = tree.focus()
+            if item:
+                show_text(int(item))
+
+        tree.bind("<Double-1>", on_double)
+        tree.bind("<Button-3>", on_right_click)
+        fill()
         center_window(win, self.root)
 
     def on_close(self):
