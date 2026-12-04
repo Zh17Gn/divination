@@ -261,6 +261,9 @@ class DivinationApp:
         self.root.after(50, self._init_sash)
         self.root.bind("<Configure>", self._on_window_resize)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        # 删除日志改为隐藏入口：界面不设任何按钮，只留 Ctrl+Shift+L 自行调出
+        self._delete_log_win = None
+        self.root.bind_all("<Control-Shift-KeyPress-L>", self._hidden_delete_log, add="+")
 
     # ------------------------------------------------------------------ UI
     def build_ui(self):
@@ -507,7 +510,7 @@ class DivinationApp:
         ttk.Button(bottom, text="历史卦象", command=self.show_history).pack(side="left")
         ttk.Button(bottom, text="复制建议", command=self.copy_advice).pack(side="left", padx=8)
         ttk.Button(bottom, text="退 出", command=self.on_close).pack(side="right")
-        ttk.Label(bottom, text="存于本机 · 删除的记录可在「删除日志」查看",
+        ttk.Label(bottom, text="存于本机 · 卦象与所问仅自己可见",
                   style="Sub.TLabel").pack(side="right", padx=12)
 
     def build_list_tab(self, title, kind, hint):
@@ -525,8 +528,6 @@ class DivinationApp:
                        width=9).pack(side="right", padx=(6, 0))
             ttk.Button(bar, text="清空全部", command=self.clear_all_questions,
                        width=9).pack(side="right")
-            ttk.Button(bar, text="删除日志", command=self.show_delete_log,
-                       width=9).pack(side="right", padx=(0, 6))
 
         list_frame = ttk.Frame(frame)
         list_frame.pack(fill="both", expand=True)
@@ -882,7 +883,7 @@ class DivinationApp:
         if not messagebox.askyesno(
             "确认删除",
             f"确定删除选中的 {len(ids)} 条所问之事记录吗？\n"
-            "删除后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+            "删除后列表与回看中不再显示，但仍会完整留存于本机，\n"
             "每日卦象不受影响。",
         ):
             return
@@ -902,7 +903,7 @@ class DivinationApp:
         if not messagebox.askyesno(
             "确认清空",
             f"确定清空全部 {len(ids)} 条所问之事记录吗？\n"
-            "清空后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+            "清空后列表与回看中不再显示，但仍会完整留存于本机，\n"
             "每日卦象不受影响。",
         ):
             return
@@ -910,7 +911,7 @@ class DivinationApp:
         self._after_delete_questions(None)
 
     def on_question_right_click(self, event):
-        """所问之事列表右键菜单：删除选中 / 清空全部 / 删除日志。"""
+        """所问之事列表右键菜单：删除选中 / 清空全部（删除日志为隐藏入口）。"""
         item = self.question_tree.identify_row(event.y)
         if item:
             if item not in self.question_tree.selection():
@@ -922,7 +923,6 @@ class DivinationApp:
         menu.add_command(label="删除选中", command=self.delete_selected_questions)
         menu.add_separator()
         menu.add_command(label="清空全部", command=self.clear_all_questions)
-        menu.add_command(label="删除日志…", command=self.show_delete_log)
         menu.tk_popup(event.x_root, event.y_root)
 
     def _after_delete_questions(self, deleted_ids):
@@ -1365,7 +1365,7 @@ class DivinationApp:
             if not messagebox.askyesno(
                 "确认删除",
                 "确定删除这条所问之事记录吗？\n"
-                "删除后列表与回看中不再显示，但仍会保留在「删除日志」里，\n"
+                "删除后列表与回看中不再显示，但仍会完整留存于本机，\n"
                 "每日卦象不受影响。",
                 parent=win,
             ):
@@ -1387,8 +1387,6 @@ class DivinationApp:
         top = ttk.Frame(win, padding=(12, 10, 12, 0))
         top.pack(fill="x", before=frame)
         ttk.Label(top, text="双击查看完整卦象 · 所问事记录可右键删除").pack(side="left")
-        ttk.Button(top, text="删除日志", command=self.show_delete_log,
-                   width=9).pack(side="right")
 
         tree.bind("<Double-1>", on_double)
         tree.bind("<Button-3>", on_right_click)
@@ -1407,18 +1405,31 @@ class DivinationApp:
         except OSError:
             messagebox.showinfo("日志文件", f"日志文件位置：\n{DELETE_LOG}")
 
+    def _hidden_delete_log(self, event=None):
+        """隐藏入口：Ctrl+Shift+L 调出删除日志（界面上不显示任何入口）。"""
+        self.show_delete_log()
+        return "break"
+
     def show_delete_log(self):
         """删除日志：查看已从界面移除的所问之事（数据仍在库中，可恢复）。"""
+        # 已打开则前置，避免重复开窗
+        if self._delete_log_win is not None and self._delete_log_win.winfo_exists():
+            self._delete_log_win.deiconify()
+            self._delete_log_win.lift()
+            self._delete_log_win.focus_force()
+            return
         win = tk.Toplevel(self.root)
         win.title("删除日志 · 已删除的所问之事")
         win.geometry("880x540")
         win.configure(bg=BG_PAPER)
+        self._delete_log_win = win
 
         head = ttk.Frame(win, padding=(16, 12, 16, 6))
         head.pack(fill="x")
         ttk.Label(head, text="删 除 日 志", style="Title.TLabel").pack(anchor="w")
         ttk.Label(head, text="删除只是从界面隐藏，记录仍完整保存在本机数据库中；"
-                             "可在此查看全文或恢复。", style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
+                             "可在此查看全文或恢复。　（隐藏入口：Ctrl+Shift+L）",
+                  style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
 
         bar = ttk.Frame(win, padding=(16, 0, 16, 8))
         bar.pack(fill="x")
@@ -1510,8 +1521,11 @@ class DivinationApp:
 
         tree.bind("<Double-1>", on_double)
         tree.bind("<Button-3>", on_right_click)
+        win.bind("<Escape>", lambda _e: win.destroy())
         fill()
         center_window(win, self.root)
+        win.lift()
+        win.focus_force()
 
     def on_close(self):
         try:
