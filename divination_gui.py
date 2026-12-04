@@ -25,6 +25,7 @@ from tkinter import messagebox, scrolledtext, ttk
 
 import ai_interpreter as ai
 import daily_divination as dd
+import lunar_calendar as lc
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -243,8 +244,31 @@ class DivinationApp:
 
         header = ttk.Frame(root, padding=(16, 10, 16, 2))
         header.pack(fill="x")
-        ttk.Label(header, text="每日算卦", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+        header_left = ttk.Frame(header)
+        header_left.pack(side="left", anchor="n")
+        ttk.Label(header_left, text="每日算卦", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header_left, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", style="Sub.TLabel").pack(anchor="w")
+
+        # 右上角信息卡片：公历 / 农历 / 干支生肖 / 月相 / 节气 / 时辰 / 实时时钟
+        info_card = tk.Frame(header, bg=BG_CARD, highlightbackground=ACCENT_LINE,
+                             highlightthickness=1, padx=12, pady=6)
+        info_card.pack(side="right", anchor="n")
+        self._info_vars = {
+            key: tk.StringVar(value="")
+            for key in ("calendar", "lunar", "moon", "term", "clock")
+        }
+        tk.Label(info_card, textvariable=self._info_vars["calendar"], bg=BG_CARD,
+                 fg=FG_TEXT, font=("Microsoft YaHei", 10, "bold"), anchor="w").pack(fill="x")
+        tk.Label(info_card, textvariable=self._info_vars["lunar"], bg=BG_CARD,
+                 fg=ACCENT, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+        tk.Label(info_card, textvariable=self._info_vars["moon"], bg=BG_CARD,
+                 fg=FG_SUB, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+        tk.Label(info_card, textvariable=self._info_vars["term"], bg=BG_CARD,
+                 fg=FG_SUB, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+        tk.Label(info_card, textvariable=self._info_vars["clock"], bg=BG_CARD,
+                 fg=FG_MUTED, font=FONT_SMALL, anchor="w").pack(fill="x", pady=(2, 0))
+        self._last_info_day = None
+        self._tick_info()
 
         # 输入区：第一行「每日一卦」按钮 + 吉凶徽章；第二行「所问之事」输入 + 按钮
         input_bar = ttk.Frame(root, padding=(16, 6, 16, 2))
@@ -470,6 +494,35 @@ class DivinationApp:
         if kind == "question":
             tree.bind("<Button-3>", self.on_question_right_click)  # 右键菜单删除
         return tree
+
+    # --------------------------------------------------------- 右上角时钟信息
+    def _tick_info(self):
+        """每秒刷新右上角信息卡片（农历/月相/节气按天刷新，时钟每秒刷新）。"""
+        if not hasattr(self, "_info_vars"):
+            return
+        now = datetime.now()
+        if self._last_info_day != now.date():
+            self._last_info_day = now.date()
+            try:
+                info = lc.daily_info(now)
+            except Exception:  # noqa: BLE001 - 信息卡片不影响核心起卦功能
+                info = {}
+            self._info_vars["calendar"].set(
+                f"{info.get('date', '')} {info.get('weekday', '')}"
+            )
+            self._info_vars["lunar"].set(
+                f"{info.get('lunar', '')} · {info.get('zodiac', '')}年 · {info.get('shichen', '')}"
+            )
+            moon = info.get("moon", "")
+            self._info_vars["moon"].set(f"月相 {moon}" if moon else "")
+            term = info.get("term", "")
+            days = info.get("days_to_next_term")
+            term_text = f"节气 {term}" if term else ""
+            if term_text and days is not None:
+                term_text += f" · 距下一节气 {days} 天"
+            self._info_vars["term"].set(term_text)
+        self._info_vars["clock"].set(f"现在 {now.strftime('%H:%M:%S')}")
+        self.root.after(1000, self._tick_info)
 
     # ------------------------------------------------------------- 绘制卦象
     def draw_hexagram(self, lines, moving):
