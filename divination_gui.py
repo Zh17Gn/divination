@@ -264,9 +264,38 @@ class DivinationApp:
         paned.pack(fill="both", expand=True, padx=18, pady=4)
         self.paned = paned
 
-        # 左栏：卦象图 + 基本信息 + 掷钱结果
-        left = ttk.Frame(paned, style="Card.TFrame", padding=14)
-        paned.add(left, weight=1)
+        # 左栏：整体可滚动容器（小窗口下也能看到被遮挡的卦象与掷钱记录）
+        left_outer = ttk.Frame(paned)
+        paned.add(left_outer, weight=1)
+
+        left_canvas = tk.Canvas(left_outer, bg=BG_PAPER, highlightthickness=0)
+        self._left_canvas = left_canvas
+        left_scroll = ttk.Scrollbar(left_outer, orient="vertical", command=left_canvas.yview)
+        left_canvas.configure(yscrollcommand=left_scroll.set)
+        left_canvas.pack(side="left", fill="both", expand=True)
+        left_scroll.pack(side="right", fill="y")
+
+        left = ttk.Frame(left_canvas, style="Card.TFrame", padding=14)
+        self._left_window = left_canvas.create_window((0, 0), window=left, anchor="nw")
+
+        def _left_scrollregion(_event=None):
+            left_canvas.configure(scrollregion=left_canvas.bbox("all"))
+
+        def _left_width(event):
+            left_canvas.itemconfig(self._left_window, width=event.width)
+
+        left.bind("<Configure>", _left_scrollregion)
+        left_canvas.bind("<Configure>", _left_width)
+
+        def _left_wheel(event):
+            if getattr(event, "delta", 0):
+                left_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            elif getattr(event, "num", None) == 4:
+                left_canvas.yview_scroll(-1, "units")
+            elif getattr(event, "num", None) == 5:
+                left_canvas.yview_scroll(1, "units")
+
+        self._left_wheel = _left_wheel
 
         ttk.Label(left, text="本 卦", style="Heading.TLabel").pack(anchor="w")
         self.canvas = tk.Canvas(left, width=300, height=210, bg=BG_CARD, highlightthickness=0)
@@ -284,11 +313,22 @@ class DivinationApp:
                  font=FONT_SMALL, wraplength=300, justify="left").pack(anchor="w", pady=(0, 8))
 
         ttk.Label(left, text="掷钱记录（自下而上）", style="Sub.TLabel").pack(anchor="w")
-        self.toss_text = scrolledtext.ScrolledText(left, height=8, font=FONT_SMALL,
-                                                   bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
-                                                   relief="flat", padx=8, pady=6)
-        self.toss_text.pack(fill="both", expand=True)
+        # 掷钱记录固定 6 行、由外层容器统一滚动，避免嵌套滚动导致"滑不动"
+        self.toss_text = tk.Text(left, height=7, font=FONT_SMALL,
+                                 bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
+                                 relief="flat", padx=8, pady=6)
+        self.toss_text.pack(fill="x", pady=(0, 4))
         self.toss_text.configure(state="disabled")
+
+        # 鼠标停在左栏任意子控件上滚动时，统一滚动整个左栏
+        def _bind_wheel(widget):
+            widget.bind("<MouseWheel>", _left_wheel)
+            widget.bind("<Button-4>", _left_wheel)
+            widget.bind("<Button-5>", _left_wheel)
+            for child in widget.winfo_children():
+                _bind_wheel(child)
+
+        _bind_wheel(left)
 
         # 右栏：详解 / 建议 / 每日卦象 / AI 解读
         right = ttk.Frame(paned, padding=(8, 0, 0, 0))
