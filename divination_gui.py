@@ -296,6 +296,7 @@ class DivinationApp:
 
         self.notebook = ttk.Notebook(right)
         self.notebook.pack(fill="both", expand=True)
+        self.notebook.bind("<<NotebookTabChanged>>", self.on_tab_changed)
 
         detail_frame = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(detail_frame, text="卦爻详解")
@@ -561,12 +562,34 @@ class DivinationApp:
     def on_question_select(self, _event=None):
         self._on_select(self.question_tree, "question")
 
+    def on_tab_changed(self, _event=None):
+        """切到历史页签时，自动显示该表最新一条卦象，吉凶随之切换。"""
+        if getattr(self, "_loading_list", False) or not hasattr(self, "notebook"):
+            return
+        try:
+            title = self.notebook.tab(self.notebook.select(), "text")
+        except tk.TclError:
+            return
+        if title == "每日卦象":
+            tree, kind = self.daily_tree, "daily"
+        elif title == "所问之事":
+            tree, kind = self.question_tree, "question"
+        else:
+            return  # 详解/建议/AI 页签不改变当前查看的卦象
+        items = tree.get_children()
+        if not items:
+            return
+        item = items[0]
+        tree.focus(item)
+        tree.selection_set(item)
+        self._on_select(tree, kind)
+
     def back_to_today(self):
         self.load_today()
         self.notebook.select(0)
 
-    def update_fortune(self, no=None):
-        """更新右上角吉凶徽章。"""
+    def update_fortune(self, no=None, kind=None, when=None):
+        """更新吉凶徽章：说明文字标注来源（今日卦 / 所问之事）与起卦时间。"""
         if no is None:
             self.fortune_badge.configure(text="未起卦", bg="#bdc3c7")
             self.fortune_note_var.set("")
@@ -574,7 +597,12 @@ class DivinationApp:
         level = dd.fortune_of(no)
         color, _label = FORTUNE_STYLE.get(level, ("#5d6d7e", level))
         self.fortune_badge.configure(text=level, bg=color)
-        self.fortune_note_var.set(dd.FORTUNE_NOTE.get(level, ""))
+        source = "所问之事" if kind == "question" else "今日卦"
+        note = dd.FORTUNE_NOTE.get(level, "")
+        if when:
+            self.fortune_note_var.set(f"{source} · {when}\n{note}")
+        else:
+            self.fortune_note_var.set(f"{source} · {note}")
 
     # --------------------------------------------------------------- 展示层
     @staticmethod
@@ -637,7 +665,7 @@ class DivinationApp:
         # 所问之事的输入框与按钮始终保持可用，随时可再次占问
         self.question_text.configure(state="normal")
         self.question_btn.configure(state="normal")
-        self.update_fortune(main_no)
+        self.update_fortune(main_no, kind=kind, when=ts_str[:16])
         self.ai_btn.configure(state="normal", text="生成解读")
         self.ai_status_var.set("可调用本地模型解读此卦")
 
