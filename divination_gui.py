@@ -14,6 +14,7 @@
 """
 
 import json
+import math
 import sqlite3
 import sys
 import threading
@@ -227,6 +228,7 @@ class DivinationApp:
         style.map("Treeview", background=[("selected", BG_GOLD_SOFT)],
                   foreground=[("selected", "#7a5e12")])
 
+        self._casting = False  # 起卦动画进行中标志，防止重复点击与切页签干扰
         self.build_ui()
         self.load_today()
         center_window(self.root)
@@ -484,6 +486,120 @@ class DivinationApp:
             tag = f"第{idx + 1}爻" + (" ●动" if move else "")
             c.create_text(right + 14, y, text=tag, anchor="w", fill=color, font=FONT_SMALL)
 
+    # ------------------------------------------------------------- 起卦动画
+    def _play_cast(self, data, on_done):
+        """播放抛铜钱 + 六爻浮现动画，结束后回调 on_done 真正存档渲染。"""
+        if getattr(self, "_casting", False):
+            return
+        self._casting = True
+        self._anim_data = data
+        self._anim_done = on_done
+        # 起卦期间锁定控件并给出状态反馈，动画结束由 render 统一恢复
+        self.daily_btn.configure(state="disabled")
+        self.question_btn.configure(state="disabled")
+        self.question_text.configure(state="disabled")
+        self.fortune_badge.configure(text="起卦中", bg=ACCENT)
+        self.fortune_note_var.set("三枚铜钱起卦中 · 请稍候…")
+        self.status_var.set("掷钱中 · 六爻将自下而上浮现…")
+        self.hex_title.set("起 卦 中 …")
+        self.hex_judgment.set("")
+        self.other_var.set("")
+        self.set_text(self.toss_text, "")
+        self.root.after(0, self._animate_toss)
+
+    def _draw_coin(self, cx, cy, r, face, squash):
+        """画一枚铜钱：金圆 + 内圈 + 字/背；squash 模拟翻面时的宽度压缩。"""
+        c = self.canvas
+        rw = r * squash  # squash 下限 0.35，避免翻到侧面时变成细线
+        c.create_oval(cx - rw, cy - r, cx + rw, cy + r,
+                      fill=ACCENT_LIGHT, outline=ACCENT, width=2, tags="anim")
+        if squash > 0.55:
+            c.create_oval(cx - rw * 0.72, cy - r * 0.72, cx + rw * 0.72, cy + r * 0.72,
+                          outline=ACCENT_LINE, width=1, tags="anim")
+            c.create_text(cx, cy, text=("字" if face else "背"), fill=FG_TEXT,
+                          font=("Microsoft YaHei", 11, "bold"), tags="anim")
+
+    def _animate_toss(self, frame=0):
+        """阶段一：三枚铜钱从上方抛落、弹跳并翻转，约 1 秒。"""
+        if not getattr(self, "_casting", False):
+            return
+        c = self.canvas
+        c.delete("all")
+        w = 300
+        total = 34
+        t = frame / total
+        c.create_oval(w / 2 - 92, 152, w / 2 + 92, 180,
+                      fill=BG_GOLD_SOFT, outline="", tags="anim")  # 桌面投影
+        for i, xoff in enumerate((-58, 0, 58)):
+            cx = w / 2 + xoff
+            if t < 0.6:  # 加速下落
+                p = t / 0.6
+                cy = -10 + 134 * (p * p)
+            else:        # 落地弹跳一次
+                p = (t - 0.6) / 0.4
+                cy = 124 - 34 * math.sin(math.pi * p)
+            spin = frame * 0.42 + i * 2.0
+            squash = 0.35 + 0.65 * abs(math.cos(spin))  # 下限 0.35
+            face = math.cos(spin) >= 0
+            self._draw_coin(cx, cy, 20, face, squash)
+        if frame < total:
+            self.root.after(22, lambda: self._animate_toss(frame + 1))
+        else:
+            self.root.after(140, self._animate_lines)
+
+    def _anim_line(self, idx, shown):
+        """绘制单爻（0 为最下爻），最新落定的一爻加金色高亮。"""
+        c = self.canvas
+        w, h = 300, 210
+        data = self._anim_data
+        yang = data["lines"][idx] == 1
+        move = data["moving"][idx]
+        row = 5 - idx  # 第1爻在最下(row5)，第6爻在最上(row0)
+        y = (h / 7) * (row + 0.8)
+        color = MOVING if move else (ACCENT if yang else FG_TEXT)
+        width = 6 if move else 4
+        left, right = (w - 150) / 2, (w + 150) / 2
+        if yang:
+            c.create_line(left, y, right, y, fill=color, width=width,
+                          capstyle="round", tags="anim")
+        else:
+            seg = (150 - 18) / 2
+            c.create_line(left, y, left + seg, y, fill=color, width=width,
+                          capstyle="round", tags="anim")
+            c.create_line(right - seg, y, right, y, fill=color, width=width,
+                          capstyle="round", tags="anim")
+        if idx == shown - 1:
+            c.create_oval(left - 10, y - 11, right + 10, y + 11,
+                          outline=ACCENT_LIGHT, width=2, tags="anim")
+        toss = data["tosses"][idx]
+        c.create_text(right + 16, y, text=f"第{idx + 1}爻 · {toss['total']}",
+                      anchor="w", fill=color, font=FONT_SMALL, tags="anim")
+
+    def _animate_lines(self, shown=0):
+        """阶段二：六爻自下而上依次落定，每爻短暂停顿。"""
+        if not getattr(self, "_casting", False):
+            return
+        c = self.canvas
+        c.delete("all")
+        for idx in range(shown):
+            self._anim_line(idx, shown)
+        if shown < 6:
+            self.root.after(130, lambda: self._animate_lines(shown + 1))
+        else:
+            self.root.after(200, self._finish_cast_animation)
+
+    def _finish_cast_animation(self):
+        """动画收尾：绘制完整卦象并回调存档渲染。"""
+        data = getattr(self, "_anim_data", None)
+        self.canvas.delete("anim")
+        if data is not None:
+            self.draw_hexagram(data["lines"], data["moving"])
+        self._casting = False
+        on_done = getattr(self, "_anim_done", None)
+        self._anim_done = None
+        if on_done:
+            on_done()
+
     # --------------------------------------------------------------- 数据层
     @staticmethod
     def _table(kind):
@@ -615,7 +731,7 @@ class DivinationApp:
         self._fill_list(self.question_tree, "question", select_id)
 
     def _on_select(self, tree, kind):
-        if getattr(self, "_loading_list", False):
+        if getattr(self, "_casting", False) or getattr(self, "_loading_list", False):
             return
         item = tree.focus()
         if not item:
@@ -638,7 +754,7 @@ class DivinationApp:
 
     def on_tab_changed(self, _event=None):
         """切到历史页签时，自动显示该表最新一条卦象，吉凶随之切换。"""
-        if getattr(self, "_loading_list", False) or not hasattr(self, "notebook"):
+        if getattr(self, "_casting", False) or getattr(self, "_loading_list", False) or not hasattr(self, "notebook"):
             return
         try:
             title = self.notebook.tab(self.notebook.select(), "text")
@@ -746,12 +862,19 @@ class DivinationApp:
     # --------------------------------------------------------------- 动作
     def cast_daily(self):
         """每日一卦：一天一次，无需输入所问之事。"""
+        if getattr(self, "_casting", False):
+            return
         if self.daily_row_today():
             messagebox.showinfo("每日一卦", "今天已经起过每日卦了，请明天再来。\n下方「所问之事」可随时占问，不受此限制。")
             self.load_today()
             return
         data = dd.compute_reading("")
         full_text = dd.format_reading(data)
+        # 先播放抛铜钱动画，落定后再存档渲染
+        self._play_cast(data, lambda: self._finish_daily_cast(data, full_text))
+
+    def _finish_daily_cast(self, data, full_text):
+        """动画结束后：保存每日卦并渲染界面。"""
         try:
             rid = self.save_reading(data, full_text, kind="daily")
         except sqlite3.IntegrityError:
@@ -766,6 +889,8 @@ class DivinationApp:
 
     def cast_question(self):
         """所问之事：根据输入框内容占问，不限次数，每次都存档。"""
+        if getattr(self, "_casting", False):
+            return
         question = self.question_text.get("1.0", "end").strip()
         if not question:
             messagebox.showinfo("所问之事", "请先在输入框中写下所问之事，再占问。\n若只想起今日卦，请点上方「每日一卦」。")
@@ -773,6 +898,11 @@ class DivinationApp:
             return
         data = dd.compute_reading(question)
         full_text = dd.format_reading(data)
+        # 先播放抛铜钱动画，落定后再存档渲染（输入框内容在动画结束后清空）
+        self._play_cast(data, lambda: self._finish_question_cast(data, full_text, question))
+
+    def _finish_question_cast(self, data, full_text, question):
+        """动画结束后：保存所问之事并渲染界面。"""
         rid = self.save_reading(data, full_text, kind="question")
         self.render(data, full_text, kind="question", row_id=rid, today=False, ai_text="")
         self.refresh_question_list(select_id=rid)
