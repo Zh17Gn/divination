@@ -5,9 +5,9 @@
 
 功能：
   1. 三枚铜钱六爻起卦，窗口化展示卦象、卦辞、动爻、变卦、互卦
-  2. 每日一卦：一键起卦，一天一次（部分唯一索引兜底）
-  3. 所问之事：根据输入内容占问，不限次数，每次单独存档
-  4. 每次卦象与起卦时间自动存入 divination.db，可查历史
+  2. 每日一卦：一键起卦，一天一次，存入 daily_readings 表
+  3. 所问之事：根据输入内容占问，不限次数，存入 question_readings 表
+  4. 两类卦象分表存储、分栏回看，均记录起卦时间
   5. 自动生成每日建议（主卦 + 动爻位置 + 变卦趋势 + 互卦内情）
 
 运行：python divination_gui.py
@@ -67,70 +67,81 @@ ACCENT = "#b8860b"
 MOVING = "#c0392b"
 
 
-def init_db():
-    """数据库：按记录 id 存档，支持同日多次占问。
+TABLES = {"daily": "daily_readings", "question": "question_readings"}
 
-    - kind = 'daily'    每日一卦，一天仅一次（部分唯一索引保证）
-    - kind = 'question' 所问之事，随时可多次占问
+
+def init_db():
+    """数据库：每日卦与所问之事分表存储。
+
+    - daily_readings    每日一卦，day 唯一，一天仅一条
+    - question_readings 所问之事，按记录 id 存档，同日可多次占问
+    - readings          旧版单表，迁移后保留作备份，程序不再写入
     """
     conn = sqlite3.connect(DB_PATH)
-    existing = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='readings'"
-    ).fetchone()
-    if not existing:
-        conn.execute("""
-            CREATE TABLE readings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                day TEXT NOT NULL,
-                kind TEXT NOT NULL DEFAULT 'daily',
-                created_at TEXT NOT NULL,
-                question TEXT,
-                main_no INTEGER,
-                main_name TEXT,
-                moving_count INTEGER,
-                payload TEXT NOT NULL,
-                full_text TEXT NOT NULL,
-                ai_text TEXT NOT NULL DEFAULT ''
-            )
-        """)
-    else:
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(readings)")}
-        # 旧库迁移：移除 day 唯一约束，新增 kind 列；旧记录全部视为每日卦
-        if "kind" not in cols or "day TEXT NOT NULL UNIQUE" in conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name='readings'"
-        ).fetchone()[0]:
-            conn.execute("ALTER TABLE readings RENAME TO readings_old")
-            conn.execute("""
-                CREATE TABLE readings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    day TEXT NOT NULL,
-                    kind TEXT NOT NULL DEFAULT 'daily',
-                    created_at TEXT NOT NULL,
-                    question TEXT,
-                    main_no INTEGER,
-                    main_name TEXT,
-                    moving_count INTEGER,
-                    payload TEXT NOT NULL,
-                    full_text TEXT NOT NULL,
-                    ai_text TEXT NOT NULL DEFAULT ''
-                )
-            """)
-            conn.execute("""
-                INSERT INTO readings (id, day, kind, created_at, question, main_no,
-                                      main_name, moving_count, payload, full_text, ai_text)
-                SELECT id, day, 'daily', created_at, question, main_no, main_name,
-                       moving_count, payload, full_text,
-                       COALESCE(ai_text, '') FROM readings_old
-            """)
-            conn.execute("DROP TABLE readings_old")
-        elif "ai_text" not in cols:
-            conn.execute("ALTER TABLE readings ADD COLUMN ai_text TEXT NOT NULL DEFAULT ''")
-    # 每日卦一天一次（只约束 kind='daily'）；所问之事不受此限制
+
+    # 先看新表是否已存在，判断是否需要从旧表单表迁移
+    has_new = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+        "AND name IN ('daily_readings', 'question_readings')"
+    ).fetchone()[0] == 2
+
     conn.execute("""
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_per_day
-        ON readings(day) WHERE kind = 'daily'
+        CREATE TABLE IF NOT EXISTS daily_readings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            main_no INTEGER,
+            main_name TEXT,
+            moving_count INTEGER,
+            payload TEXT NOT NULL,
+            full_text TEXT NOT NULL,
+            ai_text TEXT NOT NULL DEFAULT ''
+        )
     """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_readings_time ON readings(created_at DESC)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS question_readings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            question TEXT,
+            main_no INTEGER,
+            main_name TEXT,
+            moving_count INTEGER,
+            payload TEXT NOT NULL,
+            full_text TEXT NOT NULL,
+            ai_text TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_question_day "
+                 "ON question_readings(day)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_question_time "
+                 "ON question_readings(created_at DESC)")
+
+    if not has_new:
+        legacy = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='readings'"
+        ).fetchone()
+        if legacy:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(readings)")}
+            kind_expr = "kind" if "kind" in cols else "'daily'"
+            ai_expr = "ai_text" if "ai_text" in cols else "''"
+            # 每日卦：同一天只保留第一条，避免旧库罕见重复触发唯一约束
+            conn.execute(f"""
+                INSERT OR IGNORE INTO daily_readings
+                    (id, day, created_at, main_no, main_name, moving_count,
+                     payload, full_text, ai_text)
+                SELECT id, day, created_at, main_no, main_name, moving_count,
+                       payload, full_text, COALESCE({ai_expr}, '')
+                FROM readings WHERE {kind_expr} = 'daily'
+            """)
+            conn.execute(f"""
+                INSERT INTO question_readings
+                    (id, day, created_at, question, main_no, main_name,
+                     moving_count, payload, full_text, ai_text)
+                SELECT id, day, created_at, question, main_no, main_name,
+                       moving_count, payload, full_text, COALESCE({ai_expr}, '')
+                FROM readings WHERE {kind_expr} = 'question'
+            """)
     conn.commit()
     return conn
 
@@ -303,29 +314,13 @@ class DivinationApp:
         self.advice_text.pack(fill="both", expand=True)
         self.advice_text.configure(state="disabled")
 
-        # 每日卦象列表
-        daily_frame = ttk.Frame(self.notebook, padding=6)
-        self.notebook.add(daily_frame, text="每日卦象")
-        bar = ttk.Frame(daily_frame)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="返回今日", command=self.back_to_today).pack(side="left")
-        ttk.Label(bar, text="点击任意一行回看当日卦象与起卦时间", style="Sub.TLabel").pack(side="left", padx=10)
-
-        list_frame = ttk.Frame(daily_frame)
-        list_frame.pack(fill="both", expand=True)
-        cols = ("day", "time", "question", "main", "moving")
-        self.daily_tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14)
-        # 初始列宽；实际宽度在 Refresh 时按右栏可用宽度动态分配，保证表头不被截断
+        # 两个独立的历史列表：每日卦象 / 所问之事（分表存储、分开展示）
         self._col_ratios = {"day": 0.24, "time": 0.29, "question": 0.21, "main": 0.16, "moving": 0.10}
         self._col_labels = {"day": "日期", "time": "起卦时间", "question": "所问之事", "main": "本卦", "moving": "动爻"}
-        for key in cols:
-            self.daily_tree.heading(key, text=self._col_labels[key])
-            self.daily_tree.column(key, width=80, minwidth=40, anchor="w", stretch=False)
-        sb = ttk.Scrollbar(list_frame, orient="vertical", command=self.daily_tree.yview)
-        self.daily_tree.configure(yscrollcommand=sb.set)
-        self.daily_tree.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.daily_tree.bind("<<TreeviewSelect>>", self.on_daily_select)
+        self.daily_tree = self.build_list_tab("每日卦象", "daily",
+                                              "点击任意一行回看当日卦象与起卦时间")
+        self.question_tree = self.build_list_tab("所问之事", "question",
+                                                 "点击任意一行回看本次占问的卦象")
         self._fit_columns()
 
         # AI 解读
@@ -363,7 +358,32 @@ class DivinationApp:
         ttk.Button(bottom, text="历史卦象", command=self.show_history).pack(side="left")
         ttk.Button(bottom, text="复制建议", command=self.copy_advice).pack(side="left", padx=8)
         ttk.Button(bottom, text="退 出", command=self.on_close).pack(side="right")
-        ttk.Label(bottom, text="每日一卦 / 所问之事 · 数据保存在本机 divination.db", style="Sub.TLabel").pack(side="right", padx=12)
+        ttk.Label(bottom, text="每日一卦 / 所问之事 · 分表存储于本机 divination.db", style="Sub.TLabel").pack(side="right", padx=12)
+
+    def build_list_tab(self, title, kind, hint):
+        """创建一个历史列表页签（每日卦与所问之事各一个）。"""
+        frame = ttk.Frame(self.notebook, padding=6)
+        self.notebook.add(frame, text=title)
+
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="返回今日", command=self.back_to_today).pack(side="left")
+        ttk.Label(bar, text=hint, style="Sub.TLabel").pack(side="left", padx=10)
+
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill="both", expand=True)
+        cols = ("day", "time", "question", "main", "moving")
+        tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14)
+        for key in cols:
+            tree.heading(key, text=self._col_labels[key])
+            tree.column(key, width=80, minwidth=40, anchor="w", stretch=False)
+        sb = ttk.Scrollbar(list_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        tree.bind("<<TreeviewSelect>>",
+                  self.on_daily_select if kind == "daily" else self.on_question_select)
+        return tree
 
     # ------------------------------------------------------------- 绘制卦象
     def draw_hexagram(self, lines, moving):
@@ -390,36 +410,51 @@ class DivinationApp:
             c.create_text(right + 14, y, text=tag, anchor="w", fill=color, font=FONT_SMALL)
 
     # --------------------------------------------------------------- 数据层
+    @staticmethod
+    def _table(kind):
+        return TABLES.get(kind, "daily_readings")
+
     def daily_row_today(self):
-        """今日的每日一卦（kind='daily'），一天仅一条。"""
+        """今日的每日一卦，从 daily_readings 读取，一天仅一条。"""
         return self.conn.execute(
-            "SELECT id, payload, full_text, ai_text FROM readings "
-            "WHERE day = ? AND kind = 'daily'", (date.today().isoformat(),)
+            "SELECT id, payload, full_text, ai_text FROM daily_readings WHERE day = ?",
+            (date.today().isoformat(),),
         ).fetchone()
 
-    def row_by_id(self, row_id):
+    def row_by_id(self, row_id, kind="daily"):
+        """按类型到对应表读取一条卦象记录，统一返回 7 元组。"""
+        q_col = "question" if kind == "question" else "''"
         return self.conn.execute(
-            "SELECT id, day, kind, payload, full_text, ai_text FROM readings WHERE id = ?",
+            f"SELECT id, day, '{kind}', {q_col}, payload, full_text, ai_text "
+            f"FROM {self._table(kind)} WHERE id = ?",
             (row_id,),
         ).fetchone()
 
     def save_reading(self, data, full_text, kind="daily"):
+        """按类型写入对应的表：每日卦进 daily_readings，所问之事进 question_readings。"""
         now = data["datetime"]
-        cur = self.conn.execute("""
-            INSERT INTO readings (day, kind, created_at, question, main_no, main_name,
-                                  moving_count, payload, full_text)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            now.strftime("%Y-%m-%d"),
-            kind,
-            now.strftime("%Y-%m-%d %H:%M:%S"),
-            data.get("question", ""),
+        day = now.strftime("%Y-%m-%d")
+        created = now.strftime("%Y-%m-%d %H:%M:%S")
+        common = (
             data["main_no"],
             dd.HEXAGRAMS[data["main_no"] - 1][2],
             sum(data["moving"]),
             json.dumps(serialize(data), ensure_ascii=False),
             full_text,
-        ))
+        )
+        if kind == "question":
+            cur = self.conn.execute("""
+                INSERT INTO question_readings
+                    (day, created_at, question, main_no, main_name,
+                     moving_count, payload, full_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (day, created, data.get("question", ""), *common))
+        else:
+            cur = self.conn.execute("""
+                INSERT INTO daily_readings
+                    (day, created_at, main_no, main_name, moving_count, payload, full_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (day, created, *common))
         self.conn.commit()
         return cur.lastrowid
 
@@ -449,6 +484,7 @@ class DivinationApp:
             self.set_text(self.ai_text_widget, "起卦后可使用本地模型生成 AI 解读。")
             self.ai_status_var.set("先起卦，再生成解读")
         self.refresh_daily_list()
+        self.refresh_question_list()
 
     def _init_sash(self):
         """窗口显示后设置初始分栏：左栏足够显示卦象，右栏留足列表空间。"""
@@ -463,54 +499,67 @@ class DivinationApp:
             pass
 
     def _fit_columns(self):
-        """把列表各列宽度按可用空间重新分配，避免表头被截断。"""
+        """把两个列表的列宽按可用空间分配，避免表头被截断。"""
         if not hasattr(self, "daily_tree"):
             return
-        total = self.daily_tree.winfo_width()
-        if total < 100:
-            total = 380
         # 每列至少能放下表头：按中文 14px/字 + 边距估算
         mins = {"day": 58, "time": 84, "question": 60, "main": 48, "moving": 42}
-        extra = max(0, total - sum(mins.values()))
-        for key, ratio in self._col_ratios.items():
-            self.daily_tree.column(key, width=mins[key] + int(extra * ratio), anchor="w")
+        for tree in (self.daily_tree, self.question_tree):
+            total = tree.winfo_width()
+            if total < 100:
+                total = 380
+            extra = max(0, total - sum(mins.values()))
+            for key, ratio in self._col_ratios.items():
+                tree.column(key, width=mins[key] + int(extra * ratio), anchor="w")
 
     def _on_window_resize(self, _event=None):
         self._fit_columns()
 
-    def refresh_daily_list(self, select_id=None):
+    def _fill_list(self, tree, kind, select_id=None):
+        """从对应表读取数据填入列表。"""
         self._loading_list = True
-        self.daily_tree.delete(*self.daily_tree.get_children())
-        rows = self.conn.execute("""
-            SELECT id, day, created_at, question, main_name, moving_count, kind
-            FROM readings ORDER BY created_at DESC
-        """).fetchall()
-        for row in rows:
-            rid, day, created_at, question, main_name, moving_count, kind = row
-            # 每日卦的空白问题显示为「每日一卦」，便于和所问之事区分
+        tree.delete(*tree.get_children())
+        q_col = "question" if kind == "question" else "''"
+        rows = self.conn.execute(
+            f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
+            f"FROM {self._table(kind)} ORDER BY created_at DESC"
+        ).fetchall()
+        for rid, day, created_at, question, main_name, moving_count in rows:
             shown_q = question if (question or "").strip() else ("每日一卦" if kind == "daily" else "—")
-            self.daily_tree.insert("", "end", iid=str(rid),
-                                   values=(day, created_at[11:], shown_q, main_name, moving_count))
-        if select_id and self.daily_tree.exists(str(select_id)):
-            self.daily_tree.selection_set(str(select_id))
-            self.daily_tree.see(str(select_id))
+            tree.insert("", "end", iid=str(rid),
+                        values=(day, created_at[11:], shown_q, main_name, moving_count))
+        if select_id and tree.exists(str(select_id)):
+            tree.selection_set(str(select_id))
+            tree.see(str(select_id))
         self._loading_list = False
 
-    def on_daily_select(self, _event=None):
+    def refresh_daily_list(self, select_id=None):
+        self._fill_list(self.daily_tree, "daily", select_id)
+
+    def refresh_question_list(self, select_id=None):
+        self._fill_list(self.question_tree, "question", select_id)
+
+    def _on_select(self, tree, kind):
         if getattr(self, "_loading_list", False):
             return
-        item = self.daily_tree.focus()
+        item = tree.focus()
         if not item:
             return
-        row = self.row_by_id(int(item))
+        row = self.row_by_id(int(item), kind)
         if not row:
             return
-        rid, day, kind, payload, full_text, ai_text = row
+        rid, day, _kind, _question, payload, full_text, ai_text = row
         data = json.loads(payload)
         dt = data["datetime"]
         data["datetime"] = datetime.fromisoformat(dt) if isinstance(dt, str) else dt
         self.render(data, full_text, kind=kind, row_id=rid,
-                    today=(day == date.today().isoformat() and kind == "daily"), ai_text=ai_text)
+                    today=(kind == "daily" and day == date.today().isoformat()), ai_text=ai_text)
+
+    def on_daily_select(self, _event=None):
+        self._on_select(self.daily_tree, "daily")
+
+    def on_question_select(self, _event=None):
+        self._on_select(self.question_tree, "question")
 
     def back_to_today(self):
         self.load_today()
@@ -568,8 +617,8 @@ class DivinationApp:
         dt = data["datetime"]
         if ai_text is None:
             if row_id is not None:
-                row = self.row_by_id(row_id)
-                ai_text = row[5] if row else ""
+                row = self.row_by_id(row_id, kind)
+                ai_text = row[6] if row else ""
             else:
                 ai_text = ""
         self.set_text(self.ai_text_widget, ai_text or "尚未生成 AI 解读，点击「生成解读」调用本地模型。")
@@ -624,12 +673,12 @@ class DivinationApp:
         full_text = dd.format_reading(data)
         rid = self.save_reading(data, full_text, kind="question")
         self.render(data, full_text, kind="question", row_id=rid, today=False, ai_text="")
-        self.refresh_daily_list(select_id=rid)
+        self.refresh_question_list(select_id=rid)
         self.question_text.delete("1.0", "end")  # 清空输入框，方便下一次占问
         messagebox.showinfo("占问完成",
                             f"所问：{question[:40]}{'…' if len(question) > 40 else ''}\n"
                             f"卦象：{dd.HEXAGRAMS[data['main_no'] - 1][2]}\n"
-                            "本次卦象已存档，可在「每日卦象」中回看。")
+                            "本次卦象已存档，可在「所问之事」页签回看。")
 
     def copy_advice(self):
         text = self.advice_text.get("1.0", "end").strip()
@@ -656,12 +705,13 @@ class DivinationApp:
     def generate_ai(self):
         data = self.current_data
         if data is None:
-            messagebox.showinfo("提示", "请先起卦，或先从「每日卦象」中选择一条记录。")
+            messagebox.showinfo("提示", "请先起卦，或从「每日卦象」「所问之事」列表中选择一条记录。")
             return
         row_id = getattr(self, "current_row_id", None)
         if row_id is None:
             messagebox.showinfo("提示", "当前卦象尚未存档，无法保存解读。")
             return
+        kind = getattr(self, "current_kind", "daily")
         model = self.model_var.get().strip()
         config = {"model": model} if model else None
 
@@ -674,15 +724,17 @@ class DivinationApp:
                     data, config,
                     progress=lambda msg: self.root.after(0, lambda m=msg: self.ai_status_var.set(m)),
                 )
-                self.root.after(0, lambda t=text: self.on_ai_done(t, row_id))
+                self.root.after(0, lambda t=text: self.on_ai_done(t, row_id, kind))
             except Exception as exc:  # noqa: BLE001 - 需要把所有异常反馈到界面
                 self.root.after(0, lambda e=str(exc): self.on_ai_error(e))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def on_ai_done(self, text, row_id):
+    def on_ai_done(self, text, row_id, kind="daily"):
         self.set_text(self.ai_text_widget, text)
-        self.conn.execute("UPDATE readings SET ai_text = ? WHERE id = ?", (text, row_id))
+        self.conn.execute(
+            f"UPDATE {self._table(kind)} SET ai_text = ? WHERE id = ?", (text, row_id)
+        )
         self.conn.commit()
         self.ai_btn.configure(state="normal", text="重新生成")
         self.ai_status_var.set("解读已生成并保存")
@@ -742,13 +794,13 @@ class DivinationApp:
         win.geometry("720x460")
         win.configure(bg=BG_PAPER)
 
-        cols = ("day", "time", "question", "main", "moving")
+        cols = ("kind", "day", "time", "question", "main", "moving")
         frame = ttk.Frame(win, padding=12)
         frame.pack(fill="both", expand=True)
         tree = ttk.Treeview(frame, columns=cols, show="headings", height=16)
         headings = {
-            "day": ("日期", 110), "time": ("起卦时间", 150),
-            "question": ("所问之事", 220), "main": ("本卦", 150), "moving": ("动爻", 60),
+            "kind": ("类型", 90), "day": ("日期", 105), "time": ("起卦时间", 140),
+            "question": ("所问之事", 200), "main": ("本卦", 130), "moving": ("动爻", 60),
         }
         for key, (label, width) in headings.items():
             tree.heading(key, text=label)
@@ -758,14 +810,21 @@ class DivinationApp:
         tree.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
-        rows = self.conn.execute("""
-            SELECT id, day, created_at, question, main_name, moving_count, full_text
-            FROM readings ORDER BY created_at DESC
-        """).fetchall()
-        for row in rows:
-            rid, day, created_at, question, main_name, moving_count, full_text = row
-            values = (day, created_at, question, main_name, moving_count)
-            tree.insert("", "end", values=values, iid=str(rid))
+        rows = []
+        for kind in ("daily", "question"):
+            q_col = "question" if kind == "question" else "''"
+            for rec in self.conn.execute(
+                f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
+                f"FROM {self._table(kind)}"
+            ):
+                rows.append((kind, *rec))
+        rows.sort(key=lambda r: r[3], reverse=True)  # 按起卦时间倒序
+        for kind, rid, day, created_at, question, main_name, moving_count in rows:
+            kind_name = "每日卦" if kind == "daily" else "所问事"
+            shown_q = question if (question or "").strip() else "—"
+            tree.insert("", "end",
+                        values=(kind_name, day, created_at, shown_q, main_name, moving_count),
+                        iid=f"{kind}:{rid}")
 
         ttk.Label(win, text="双击一条记录查看完整卦象", style="Sub.TLabel", padding=(12, 0, 12, 10)).pack(anchor="w")
 
@@ -773,14 +832,15 @@ class DivinationApp:
             item = tree.focus()
             if not item:
                 return
+            kind, str_id = item.split(":", 1)
             rec = self.conn.execute(
-                "SELECT full_text FROM readings WHERE id = ?", (int(item),)
+                f"SELECT full_text FROM {self._table(kind)} WHERE id = ?", (int(str_id),)
             ).fetchone()
             if not rec:
                 return
             vals = tree.item(item, "values")
             detail = tk.Toplevel(win)
-            detail.title(f"卦象详情 · {vals[0]} {vals[1]}")
+            detail.title(f"卦象详情 · {vals[0]} {vals[1]} {vals[2]}")
             detail.geometry("760x640")
             txt = scrolledtext.ScrolledText(detail, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
                                             wrap=tk.WORD, padx=12, pady=10, relief="flat")
