@@ -24,6 +24,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import yijing as yj
+
 # 打包成 exe 后，__file__ 指向临时解压目录；数据应放在 exe 所在目录
 if getattr(sys, "frozen", False):
     APP_DIR = Path(sys.executable).resolve().parent
@@ -128,7 +130,7 @@ HEXAGRAMS = [
         "剥床以足，蔑贞凶。", "剥床以辨，蔑贞凶。", "剥之，无咎。",
         "剥床以肤，凶。", "贯鱼，以宫人宠，无不利。", "硕果不食，君子得舆，小人剥庐。"]),
     (0, 1, "地雷复", "亨。出入无疾，朋来无咎。反复其道，七日来复，利有攸往。", [
-        "不复远，无只悔，元吉。", "休复，吉。", "频复，厉无咎。",
+        "不远复，无祗悔，元吉。", "休复，吉。", "频复，厉无咎。",
         "中行独复。", "敦复，无悔。",
         "迷复，凶，有灾眚。用行师，终有大败，以其国君凶，至于十年不克征。"]),
     (7, 1, "天雷无妄", "元亨利贞。其匪正有眚，不利有攸往。", [
@@ -420,19 +422,22 @@ def hexagram_no(lines):
 
 
 def trigram_desc(bits):
-    name, symbol, element = TRIGRAMS[trigram_value(bits)]
-    return f"{name}{symbol}（{element}）"
+    """八卦的体例描述：名 + 卦符 + （取象·卦德），如「兑☱（泽·说）」。"""
+    value = trigram_value(bits)
+    name, symbol, element = TRIGRAMS[value]
+    virtue = yj.TRIGRAM_VIRTUE[value]
+    return f"{name}{symbol}（{element}·{virtue}）"
 
 
 def render_lines(lines, moving_lines):
-    """画出六爻图，从上到下显示（上爻在最上）。"""
+    """画出六爻图：自上而下（上爻在最上），右标爻题，动爻以 ○（阳动）/ ×（阴动）识之。"""
     out = []
     for idx in range(5, -1, -1):
         yang = lines[idx] == 1
         move = moving_lines[idx]
         base = "▅▅▅▅▅" if yang else "▅▅ ▅▅"
-        mark = " ○动" if move and yang else (" ×动" if move else "")
-        out.append(f"    {base}{mark}  上{idx + 1}爻")
+        mark = "○" if (move and yang) else ("×" if move else "")
+        out.append(f"        {base}   {line_title(idx, yang)}  {mark}")
     return "\n".join(out)
 
 
@@ -440,16 +445,26 @@ def line_title(idx, yang):
     return LINE_NAMES_YANG[idx] if yang else LINE_NAMES_YIN[idx]
 
 
+def hexagram_head(no, lines):
+    """卦头一行：第45卦 ䷬ 泽地萃（上兑下坤）。"""
+    upper, lower, name, _j, _y = HEXAGRAMS[no - 1]
+    symbol = chr(0x4DC0 + no - 1)
+    return f"第{no}卦 {symbol} {name}（上{TRIGRAMS[upper][0]}下{TRIGRAMS[lower][0]}）"
+
+
 def format_hexagram_block(no, lines, moving_lines, title):
     upper, lower, name, judgment, _yao = HEXAGRAMS[no - 1]
-    symbol = chr(0x4DC0 + no - 1)
+    body = yj.body_reading(lines)
     block = [
-        f"【{title}】第{no}卦 {symbol} {name}",
-        f"  上卦：{trigram_desc(lines[3:6])}   下卦：{trigram_desc(lines[0:3])}",
+        f"【{title}】{hexagram_head(no, lines)}",
+        f"  上卦：{trigram_desc(lines[3:6])}    下卦：{trigram_desc(lines[0:3])}",
+        f"  卦体：{body['virtue_text']}；{body['tone']}；当位 {body['dangwei']} 爻",
         f"  卦辞：{judgment}",
-        "",
-        render_lines(lines, moving_lines),
     ]
+    words = yj.portents(judgment)
+    if words:
+        block.append(f"  占辞：{'、'.join(words)}")
+    block.extend(["", render_lines(lines, moving_lines)])
     return "\n".join(block)
 
 
@@ -487,23 +502,108 @@ def compute_reading(question="", seed=None):
     }
 
 
-def generate_advice(data):
-    """根据主卦、动爻、变卦、互卦生成分层每日建议。"""
+def duan_info(data):
+    """依朱熹《易学启蒙·考变占》整理断卦取用之法。
+
+    动爻数不同，取用亦不同，此为断卦正宗：
+        0 动  以本卦卦辞断
+        1 动  以本卦动爻爻辞断
+        2 动  以本卦两动爻爻辞断，以上爻为主
+        3 动  以本卦卦辞为贞、变卦卦辞为悔
+        4 动  以变卦两不变爻爻辞断，以下爻为主
+        5 动  以变卦唯一不变爻爻辞断
+        6 动  乾用九、坤用六，余卦以变卦卦辞断
+    """
     main_no = data["main_no"]
     lines, moving = data["lines"], data["moving"]
-    changed_no, mutual_no = data["changed_no"], data["mutual_no"]
+    changed_no = data.get("changed_no")
+    changed_lines = data.get("changed_lines") or [0] * 6
+
+    midx = [i for i, m in enumerate(moving) if m]
+    decision = yj.duan_decision(midx)
 
     main_name = HEXAGRAMS[main_no - 1][2]
-    parts = [f"【主卦 · {main_name}】{ADVICE[main_no - 1]}"]
+    main_judgment = HEXAGRAMS[main_no - 1][3]
+    main_yao = HEXAGRAMS[main_no - 1][4]
+    changed_name = HEXAGRAMS[changed_no - 1][2] if changed_no else ""
+    changed_judgment = HEXAGRAMS[changed_no - 1][3] if changed_no else ""
 
-    moving_idx = [i for i, m in enumerate(moving) if m]
-    if moving_idx:
-        for i in moving_idx:
-            title = line_title(i, lines[i] == 1)
-            parts.append(f"【{title} 动】{POSITION_ADVICE[i]}")
+    primary_title = primary_text = primary_src = ""
+    extra = []
+    n = decision["count"]
+
+    if n == 0:
+        primary_title = f"本卦「{main_name}」卦辞"
+        primary_text = main_judgment
+        primary_src = "六爻皆静，卦体未动，专看本卦卦辞"
+    elif n == 6:
+        if main_no == 1:
+            primary_title, primary_text = "用九", "见群龙无首，吉。"
+            primary_src = "乾卦六爻皆动，不用卦辞而用九"
+        elif main_no == 2:
+            primary_title, primary_text = "用六", "利永贞。"
+            primary_src = "坤卦六爻皆动，不用卦辞而用六"
+        elif changed_no:
+            primary_title = f"变卦「{changed_name}」卦辞"
+            primary_text = changed_judgment
+            primary_src = "六爻皆动，全体皆变，以变卦为归"
+    elif n == 3:
+        primary_title = f"本卦「{main_name}」卦辞（贞）"
+        primary_text = main_judgment
+        primary_src = "三爻俱动，本卦为贞、变卦为悔，贞悔相参"
         if changed_no:
-            changed_name = HEXAGRAMS[changed_no - 1][2]
-            parts.append(f"【趋势 · 变卦 {changed_name}】{ADVICE[changed_no - 1]}")
+            extra.append((f"变卦「{changed_name}」卦辞（悔）", changed_judgment))
+    elif decision["use_changed_yao"] and changed_no:
+        c_yao = HEXAGRAMS[changed_no - 1][4]
+        pi = decision["primary"]
+        if pi is not None:
+            primary_title = yj.yao_name(pi, changed_lines[pi] == 1)
+            primary_text = c_yao[pi]
+            primary_src = f"动多静少，反取变卦「{changed_name}」之静爻"
+        for si in decision["secondary"]:
+            extra.append((yj.yao_name(si, changed_lines[si] == 1), c_yao[si]))
+    else:
+        pi = decision["primary"]
+        if pi is not None:
+            primary_title = yj.yao_name(pi, lines[pi] == 1)
+            primary_text = main_yao[pi]
+            primary_src = f"取本卦「{main_name}」动爻"
+        for si in decision["secondary"]:
+            extra.append((yj.yao_name(si, lines[si] == 1), main_yao[si]))
+
+    return {
+        "decision": decision,
+        "moving_idx": midx,
+        "primary_title": primary_title,
+        "primary_text": primary_text,
+        "primary_src": primary_src,
+        "extra": extra,
+    }
+
+
+def generate_advice(data):
+    """依变占法分层给建议：主断 → 兼参 → 主卦 → 趋势 → 内情。"""
+    main_no = data["main_no"]
+    changed_no, mutual_no = data["changed_no"], data["mutual_no"]
+    info = duan_info(data)
+    n = info["decision"]["count"]
+
+    main_name = HEXAGRAMS[main_no - 1][2]
+    parts = []
+
+    # 主断：变占法所定之爻（或卦辞）。若主断即卦辞，卦义留待【主卦】段，不重复。
+    if info["primary_title"]:
+        parts.append(f"【主断 · {info['primary_title']}】{info['primary_text']}")
+        if n in (1, 2, 4, 5) and info["decision"]["primary"] is not None:
+            parts.append(f"　{POSITION_ADVICE[info['decision']['primary']]}")
+    for title, text in info["extra"]:
+        parts.append(f"【兼参 · {title}】{text}")
+
+    parts.append(f"【主卦 · {main_name}】{ADVICE[main_no - 1]}")
+
+    if changed_no:
+        changed_name = HEXAGRAMS[changed_no - 1][2]
+        parts.append(f"【趋势 · 变卦 {changed_name}】{ADVICE[changed_no - 1]}")
     else:
         parts.append("【六爻皆静】事态平稳，依主卦之意行事即可。")
 
@@ -514,53 +614,92 @@ def generate_advice(data):
 
 
 def format_reading(data):
-    """把卦象数据格式化为完整文本报告。"""
+    """把卦象数据格式化为完整文本报告（依《周易》体例排布）。"""
     now = data["datetime"]
     ts = now.strftime("%Y-%m-%d %H:%M:%S") if hasattr(now, "strftime") else str(now)
     main_no = data["main_no"]
     lines, moving = data["lines"], data["moving"]
     changed_no, mutual_no = data["changed_no"], data["mutual_no"]
+    main_judgment = HEXAGRAMS[main_no - 1][3]
 
-    result = [
-        "=" * 60,
-        "            每 日 算 卦  ·  六 爻 铜 钱 起 卦",
-        "=" * 60,
-        f"时间：{ts}",
-    ]
+    try:
+        import lunar_calendar as lc
+        cal = lc.daily_info(now if hasattr(now, "date") else datetime.now())
+    except Exception:  # 农历信息不影响起卦本体
+        cal = {}
+
+    bar = "═" * 56
+    out = [bar, "              易 经 六 爻 · 铜 钱 起 卦", bar]
+
+    head = f"起卦  {ts}"
+    if cal.get("lunar") or cal.get("shichen"):
+        head += f"　（{cal.get('lunar', '')} {cal.get('shichen', '')}）"
+    out.append(head)
     if data.get("question"):
-        result.append(f"所问：{data['question']}")
-    result.extend(["", "【掷钱结果】自下而上，初爻先记"])
+        out.append(f"所问  {data['question']}")
+
+    out.extend(["", "〈仪轨〉净手澄心，正坐端念所问；三枚铜钱合于掌中，摇而掷之；"
+                    "六掷成卦，自下而上。"])
+
+    out.extend(["", "〈六爻〉自下而上，初爻先记"])
     for i, toss in enumerate(data["tosses"]):
-        result.append(f"  第{i + 1}爻：{toss['faces']} = {toss['total']}  {toss['desc']}")
-    fortune = fortune_of(main_no)
-    result.extend(["", f"【吉凶】{fortune} —— {FORTUNE_NOTE[fortune]}", ""])
-    result.extend([format_hexagram_block(main_no, lines, moving, "本卦"), ""])
+        out.append(f"  {line_title(i, lines[i] == 1)}  {toss['faces']} = {toss['total']}   {toss['desc']}")
 
-    if any(moving):
-        result.append("【动爻爻辞】")
+    out.extend(["", format_hexagram_block(main_no, lines, moving, "本卦")])
+
+    # 动爻与爻位体例
+    midx = [i for i, m in enumerate(moving) if m]
+    if midx:
+        out.extend(["", f"〈动爻〉{len(midx)} 爻动"])
         yao_texts = HEXAGRAMS[main_no - 1][4]
-        for i, m in enumerate(moving):
-            if m:
-                result.append(f"  {line_title(i, lines[i] == 1)}：{yao_texts[i]}")
+        for i in midx:
+            out.append(f"  {line_title(i, lines[i] == 1)}  {yao_texts[i]}")
+            out.append(f"        {yj.line_summary(i, lines[i] == 1, lines)}")
         if main_no == 1 and all(moving):
-            result.append("  用九：见群龙无首，吉。")
+            out.append("  用九  见群龙无首，吉。")
         if main_no == 2 and all(moving):
-            result.append("  用六：利永贞。")
-        result.extend(["", format_hexagram_block(changed_no, data["changed_lines"], [False] * 6, "变卦"), ""])
+            out.append("  用六  利永贞。")
     else:
-        result.extend(["【动爻】无（六爻皆静，以本卦卦辞断之）", ""])
+        out.extend(["", "〈动爻〉无（六爻皆静，以本卦卦辞断之）"])
 
-    result.extend([
-        format_hexagram_block(mutual_no, data["mutual_lines"], [False] * 6, "互卦"),
-        "",
-        "【每日建议】",
-        generate_advice(data),
-        "",
-        "=" * 60,
-        "提示：卦辞爻辞为古人之象，仅供参详；占卦不替决断，诸事仍须自持。",
-        "=" * 60,
-    ])
-    return "\n".join(result)
+    # 变占法取用
+    duan = duan_info(data)
+    dec = duan["decision"]
+    out.extend(["", f"〈断法〉{dec['method']}"])
+    out.append(f"  {dec['note']}")
+    if duan["primary_title"]:
+        out.append(f"  主断：{duan['primary_title']}「{duan['primary_text']}」")
+        if duan["primary_src"]:
+            out.append(f"        （{duan['primary_src']}）")
+    for title, text in duan["extra"]:
+        out.append(f"  兼参：{title}「{text}」")
+
+    if changed_no:
+        out.extend(["", format_hexagram_block(
+            changed_no, data["changed_lines"], [False] * 6, "变卦")])
+        out.append("  （变卦主事之后来趋向，由动爻所生）")
+
+    out.extend(["", format_hexagram_block(
+        mutual_no, data["mutual_lines"], [False] * 6, "互卦")])
+    out.append("  （互卦取二三四为下、三四五为上，主事之内情与中间过程）")
+
+    fortune = fortune_of(main_no)
+    words = yj.portents(main_judgment)
+    body = yj.body_reading(lines)
+    out.extend(["", f"〈吉凶〉{fortune} —— {FORTUNE_NOTE[fortune]}"])
+    out.append(f"  象数　{body['tone']}；当位 {body['dangwei']} 爻")
+    if main_no in yj.XIAOXI:
+        x_name, x_month, x_qi, x_note = yj.XIAOXI[main_no]
+        out.append(f"  消息　{x_name}卦 · {x_month} · {x_qi}（{x_note}）")
+    if words:
+        out.append(f"  辞占　{'、'.join(words)}")
+    out.append("  辞象互参：占辞多就一偏立戒，卦义则举其大体，二者合观方为全断。")
+
+    out.extend(["", "〈占断〉", generate_advice(data), "",
+                bar,
+                "提示：卦辞爻辞为古人之象，仅供参详；占卦不替决断，诸事仍须自持。",
+                bar])
+    return "\n".join(out)
 
 
 def run_divination(question="", seed=None):

@@ -25,8 +25,14 @@ DEFAULT_CONFIG = {
     "timeout": 180,
 }
 
-SYSTEM_PROMPT = """你是一位熟悉《周易》的解读顾问。用户会提供一次六爻铜钱起卦的完整资料。
-请严格依据提供的卦辞、爻辞和卦象结构来解读，不要编造原文，不要声称能预测未来。
+SYSTEM_PROMPT = """你是一位熟悉《周易》经传与象数体例的解读顾问。用户会提供一次六爻铜钱起卦的完整资料。
+
+请严格依据资料中给出的卦辞、爻辞、卦象结构来解读：
+- 断卦以资料中「断卦取用」所定的主断之爻（或卦辞）为准，兼参之爻仅作补充；
+- 卦德（乾健、坤顺、震动、巽入、坎陷、离丽、艮止、兑说）与爻位（当位、得中、相应）可用于阐释事理；
+- 变卦看事之后来趋向，互卦看内情与中间过程；
+- 不得编造卦爻辞原文，不得声称能预测未来或保证结果。
+
 输出中文，简洁分点，使用以下固定结构：
 
 【整体判断】
@@ -77,12 +83,14 @@ def build_prompt(data, advice_text):
     upper, lower, main_name, judgment, yao_texts = dd.HEXAGRAMS[main_no - 1]
     lines, moving = data["lines"], data["moving"]
 
+    body = dd.yj.body_reading(lines)
     blocks = [
         f"起卦时间：{data['datetime']}",
         f"所问之事：{data.get('question') or '（未填写）'}",
         "",
         f"本卦：第{main_no}卦 {main_name}",
         f"上卦：{dd.trigram_desc(lines[3:6])}　下卦：{dd.trigram_desc(lines[0:3])}",
+        f"卦体：{body['virtue_text']}；{body['tone']}；当位 {body['dangwei']} 爻",
         f"卦辞：{judgment}",
         f"吉凶倾向：{dd.fortune_of(main_no)}（{dd.FORTUNE_NOTE[dd.fortune_of(main_no)]}）",
         "",
@@ -108,6 +116,15 @@ def build_prompt(data, advice_text):
 
     mno = data["mutual_no"]
     blocks.append(f"互卦：第{mno}卦 {dd.HEXAGRAMS[mno - 1][2]}，卦辞：{dd.HEXAGRAMS[mno - 1][3]}")
+
+    duan = dd.duan_info(data)
+    dec = duan["decision"]
+    blocks.extend(["", "断卦取用（依朱熹《易学启蒙·考变占》）：",
+                   f"  动爻 {dec['count']} 个；取用之法：{dec['method']}"])
+    if duan["primary_title"]:
+        blocks.append(f"  主断：{duan['primary_title']} —— {duan['primary_text']}")
+    for t, x in duan["extra"]:
+        blocks.append(f"  兼参：{t} —— {x}")
 
     blocks.extend(["", "已有的规则化建议（供参考，可补充但不必重复）：", advice_text])
     return "\n".join(blocks)

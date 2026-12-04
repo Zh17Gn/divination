@@ -597,7 +597,7 @@ class DivinationApp:
                 seg = (line_w - gap) / 2
                 c.create_line(left, y, left + seg, y, fill=color, width=width, capstyle="round")
                 c.create_line(right - seg, y, right, y, fill=color, width=width, capstyle="round")
-            tag = f"第{idx + 1}爻" + (" ●动" if move else "")
+            tag = dd.line_title(idx, yang) + ("○" if (move and yang) else ("×" if move else ""))
             c.create_text(right + 14, y, text=tag, anchor="w", fill=color, font=FONT_SMALL)
 
     # ------------------------------------------------------------- 起卦动画
@@ -686,7 +686,7 @@ class DivinationApp:
             c.create_oval(left - 10, y - 11, right + 10, y + 11,
                           outline=ACCENT_LIGHT, width=2, tags="anim")
         toss = data["tosses"][idx]
-        c.create_text(right + 16, y, text=f"第{idx + 1}爻 · {toss['total']}",
+        c.create_text(right + 16, y, text=f"{dd.line_title(idx, yang)} · {toss['total']}",
                       anchor="w", fill=color, font=FONT_SMALL, tags="anim")
 
     def _animate_lines(self, shown=0):
@@ -1047,6 +1047,7 @@ class DivinationApp:
         self.hex_judgment.set(f"卦辞：{judgment}")
 
         changed_no, mutual_no = data["changed_no"], data["mutual_no"]
+        duan = dd.duan_info(data)
         parts = []
         if changed_no:
             cname = dd.HEXAGRAMS[changed_no - 1][2]
@@ -1055,12 +1056,14 @@ class DivinationApp:
             parts.append("变卦：无（六爻皆静）")
         mname = dd.HEXAGRAMS[mutual_no - 1][2]
         parts.append(f"互卦：第{mutual_no}卦 {mname}")
-        parts.append(f"动爻：{sum(moving)} 个" + ("（○阳动 / ●标记）" if any(moving) else ""))
+        parts.append(f"动爻：{sum(moving)} 个" + ("（○阳动 / ×阴动）" if any(moving) else ""))
+        parts.append(f"断法：{duan['decision']['method']}")
         self.other_var.set("\n".join(parts))
 
         toss_lines = []
         for i, toss in enumerate(data["tosses"]):
-            toss_lines.append(f"  第{i + 1}爻：{toss['faces']} = {toss['total']}   {toss['desc']}")
+            toss_lines.append(
+                f"  {dd.line_title(i, lines[i] == 1)}　{toss['faces']} = {toss['total']}　{toss['desc']}")
         self.set_text(self.toss_text, "\n".join(toss_lines))
         self.set_text(self.detail_text, full_text)
         self.set_text(self.advice_text, dd.generate_advice(data))
