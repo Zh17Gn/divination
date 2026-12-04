@@ -8,7 +8,7 @@
   2. 每日一卦：一键起卦，一天一次，存入 daily_readings 表
   3. 所问之事：根据输入内容占问，不限次数，存入 question_readings 表
   4. 两类卦象分表存储、分栏回看，均记录起卦时间；所问之事可单选/多选/清空删除
-  5. 自动生成每日建议（主卦 + 动爻位置 + 变卦趋势 + 互卦内情）
+  5. 自动生成建议：所问之事按事类「因事断卦」贴题而断，每日一卦给当日通用建议
 
 运行：python divination_gui.py
 """
@@ -455,7 +455,7 @@ class DivinationApp:
         self.detail_text.configure(state="disabled")
 
         advice_frame = ttk.Frame(self.notebook, padding=6)
-        self.notebook.add(advice_frame, text="每日建议")
+        self.notebook.add(advice_frame, text="建议")
         self.advice_text = scrolledtext.ScrolledText(advice_frame, font=("Microsoft YaHei", 11),
                                                      bg="#fdfaf0", fg="#7a5e12", wrap=tk.WORD,
                                                      relief="flat", padx=14, pady=12,
@@ -1067,6 +1067,11 @@ class DivinationApp:
         self.set_text(self.toss_text, "\n".join(toss_lines))
         self.set_text(self.detail_text, full_text)
         self.set_text(self.advice_text, dd.generate_advice(data))
+        # 建议页签随类型命名：所问之事为「因事建议」，每日一卦为「当日建议」
+        try:
+            self.notebook.tab(1, text="因事建议" if kind == "question" else "当日建议")
+        except tk.TclError:
+            pass
         self.current_data = data
 
         dt = data["datetime"]
@@ -1076,7 +1081,11 @@ class DivinationApp:
                 ai_text = row[6] if row else ""
             else:
                 ai_text = ""
-        self.set_text(self.ai_text_widget, ai_text or "尚未生成 AI 解读，点击「生成解读」调用本地模型。")
+        if not ai_text:
+            ai_text = ("尚未生成 AI 解读，点击「生成解读」——将结合所问之事逐条解读此卦。"
+                       if kind == "question"
+                       else "尚未生成 AI 解读，点击「生成解读」调用本地模型。")
+        self.set_text(self.ai_text_widget, ai_text)
         self.current_row_id = row_id
         self.current_kind = kind
 
@@ -1094,7 +1103,10 @@ class DivinationApp:
         self.question_btn.configure(state="normal")
         self.update_fortune(main_no, kind=kind, when=ts_str[5:16])
         self.ai_btn.configure(state="normal", text="生成解读")
-        self.ai_status_var.set("可调用本地模型解读此卦")
+        if kind == "question":
+            self.ai_status_var.set("可结合所问之事，调用本地模型解读此卦")
+        else:
+            self.ai_status_var.set("可调用本地模型解读此卦")
 
     # --------------------------------------------------------------- 动作
     def cast_daily(self):
@@ -1122,7 +1134,7 @@ class DivinationApp:
         self.refresh_daily_list(select_id=rid)
         messagebox.showinfo("每日一卦完成",
                             f"今日卦象：{dd.HEXAGRAMS[data['main_no'] - 1][2]}\n"
-                            "建议已生成，可查看「每日建议」或用本地模型生成 AI 解读。")
+                            "建议已生成，可查看「当日建议」或用本地模型生成 AI 解读。")
 
     def cast_question(self):
         """所问之事：根据输入框内容占问，不限次数，每次都存档。"""
@@ -1156,7 +1168,7 @@ class DivinationApp:
             return
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
-        messagebox.showinfo("已复制", "每日建议已复制到剪贴板。")
+        messagebox.showinfo("已复制", "建议已复制到剪贴板。")
 
     # ------------------------------------------------------------- AI 解读
     def refresh_models(self):

@@ -581,23 +581,39 @@ def duan_info(data):
     }
 
 
-def generate_advice(data):
-    """依变占法分层给建议：主断 → 兼参 → 主卦 → 趋势 → 内情。"""
+def generate_advice(data, with_topic=True, with_duan=True):
+    """给建议。
+
+    with_topic  是否在有所问之事时先给「因事断卦」（须贴题）
+    with_duan   是否复述主断之爻——详报中〈断法〉段已列，可置 False 免重复
+    """
     main_no = data["main_no"]
     changed_no, mutual_no = data["changed_no"], data["mutual_no"]
     info = duan_info(data)
     n = info["decision"]["count"]
 
     main_name = HEXAGRAMS[main_no - 1][2]
+    question = (data.get("question") or "").strip()
+
     parts = []
+    has_topic_head = False
+    # 有所问：事类化解读在前，直接回应所问
+    if question and with_topic:
+        import matter
+        head = matter.matter_advice(data, question, tail=False)
+        if head:
+            parts.append(head)
+            has_topic_head = True
 
     # 主断：变占法所定之爻（或卦辞）。若主断即卦辞，卦义留待【主卦】段，不重复。
-    if info["primary_title"]:
+    # 已由因事断卦段给出主断时，此处不再重复同一句。
+    if info["primary_title"] and not has_topic_head and with_duan:
         parts.append(f"【主断 · {info['primary_title']}】{info['primary_text']}")
         if n in (1, 2, 4, 5) and info["decision"]["primary"] is not None:
             parts.append(f"　{POSITION_ADVICE[info['decision']['primary']]}")
-    for title, text in info["extra"]:
-        parts.append(f"【兼参 · {title}】{text}")
+    if with_duan:
+        for title, text in info["extra"]:
+            parts.append(f"【兼参 · {title}】{text}")
 
     parts.append(f"【主卦 · {main_name}】{ADVICE[main_no - 1]}")
 
@@ -605,7 +621,7 @@ def generate_advice(data):
         changed_name = HEXAGRAMS[changed_no - 1][2]
         parts.append(f"【趋势 · 变卦 {changed_name}】{ADVICE[changed_no - 1]}")
     else:
-        parts.append("【六爻皆静】事态平稳，依主卦之意行事即可。")
+        parts.append("【趋势】六爻皆静，事无转折，依主卦之意行事即可。")
 
     mutual_name = HEXAGRAMS[mutual_no - 1][2]
     parts.append(f"【内情 · 互卦 {mutual_name}】{ADVICE[mutual_no - 1]}")
@@ -695,7 +711,15 @@ def format_reading(data):
         out.append(f"  辞占　{'、'.join(words)}")
     out.append("  辞象互参：占辞多就一偏立戒，卦义则举其大体，二者合观方为全断。")
 
-    out.extend(["", "〈占断〉", generate_advice(data), "",
+    # 有所问之事：另起「因事断卦」，把卦象译成所问那件事（同卦异断）
+    question = (data.get("question") or "").strip()
+    if question:
+        import matter
+        mr = matter.matter_reading(data, question)
+        if mr:
+            out.extend(["", "〈因事断卦〉就所问而言，同卦异断", mr])
+
+    out.extend(["", "〈占断〉", generate_advice(data, with_topic=False, with_duan=False), "",
                 bar,
                 "提示：卦辞爻辞为古人之象，仅供参详；占卦不替决断，诸事仍须自持。",
                 bar])
