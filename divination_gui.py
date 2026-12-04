@@ -7,7 +7,7 @@
   1. 三枚铜钱六爻起卦，窗口化展示卦象、卦辞、动爻、变卦、互卦
   2. 每日一卦：一键起卦，一天一次，存入 daily_readings 表
   3. 所问之事：根据输入内容占问，不限次数，存入 question_readings 表
-  4. 两类卦象分表存储、分栏回看，均记录起卦时间
+  4. 两类卦象分表存储、分栏回看，均记录起卦时间；所问之事可单选/多选/清空删除
   5. 自动生成每日建议（主卦 + 动爻位置 + 变卦趋势 + 互卦内情）
 
 运行：python divination_gui.py
@@ -446,11 +446,18 @@ class DivinationApp:
         bar.pack(fill="x", pady=(0, 6))
         ttk.Button(bar, text="返回今日", command=self.back_to_today).pack(side="left")
         ttk.Label(bar, text=hint, style="Sub.TLabel").pack(side="left", padx=10)
+        if kind == "question":
+            # 只有所问之事可删除；每日卦保持一天一次、不可随意删除
+            ttk.Button(bar, text="删除选中", command=self.delete_selected_questions,
+                       width=9).pack(side="right", padx=(6, 0))
+            ttk.Button(bar, text="清空全部", command=self.clear_all_questions,
+                       width=9).pack(side="right")
 
         list_frame = ttk.Frame(frame)
         list_frame.pack(fill="both", expand=True)
         cols = ("day", "time", "question", "main", "moving")
-        tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14)
+        tree = ttk.Treeview(list_frame, columns=cols, show="headings", height=14,
+                            selectmode=("extended" if kind == "question" else "browse"))
         for key in cols:
             tree.heading(key, text=self._col_labels[key])
             tree.column(key, width=80, minwidth=40, anchor="w", stretch=False)
@@ -460,6 +467,8 @@ class DivinationApp:
         sb.pack(side="right", fill="y")
         tree.bind("<<TreeviewSelect>>",
                   self.on_daily_select if kind == "daily" else self.on_question_select)
+        if kind == "question":
+            tree.bind("<Button-3>", self.on_question_right_click)  # 右键菜单删除
         return tree
 
     # ------------------------------------------------------------- 绘制卦象
@@ -729,6 +738,99 @@ class DivinationApp:
 
     def refresh_question_list(self, select_id=None):
         self._fill_list(self.question_tree, "question", select_id)
+
+    # ------------------------------------------------------------- 删除所问之事
+    def delete_selected_questions(self):
+        """删除「所问之事」中选中的记录（支持多选），每日卦不受影响。"""
+        if getattr(self, "_casting", False):
+            return
+        items = list(self.question_tree.selection())
+        if not items:
+            messagebox.showinfo("删除所问之事", "请先在「所问之事」列表中选中要删除的记录。\n可按住 Ctrl / Shift 多选。")
+            return
+        ids = [int(i) for i in items]
+        if not messagebox.askyesno(
+            "确认删除",
+            f"确定删除选中的 {len(ids)} 条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+        ):
+            return
+        placeholders = ",".join("?" for _ in ids)
+        self.conn.execute(
+            f"DELETE FROM question_readings WHERE id IN ({placeholders})", ids
+        )
+        self.conn.commit()
+        self._after_delete_questions(ids)
+
+    def clear_all_questions(self):
+        """清空全部「所问之事」记录（带二次确认），每日卦不受影响。"""
+        if getattr(self, "_casting", False):
+            return
+        count = self.conn.execute("SELECT COUNT(*) FROM question_readings").fetchone()[0]
+        if not count:
+            messagebox.showinfo("清空所问之事", "目前没有所问之事记录可清空。")
+            return
+        if not messagebox.askyesno(
+            "确认清空",
+            f"确定清空全部 {count} 条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+        ):
+            return
+        self.conn.execute("DELETE FROM question_readings")
+        self.conn.commit()
+        self._after_delete_questions(None)
+
+    def on_question_right_click(self, event):
+        """所问之事列表右键菜单：删除选中 / 清空全部。"""
+        item = self.question_tree.identify_row(event.y)
+        if item:
+            if item not in self.question_tree.selection():
+                self.question_tree.selection_set(item)
+                self.question_tree.focus(item)
+        elif self.question_tree.selection():
+            pass  # 空白处右键仍保留已选中的记录
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="删除选中", command=self.delete_selected_questions)
+        menu.add_separator()
+        menu.add_command(label="清空全部", command=self.clear_all_questions)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def _after_delete_questions(self, deleted_ids):
+        """删除后刷新列表与当前显示：若正在查看的记录被删，切到最新一条或清空显示。"""
+        current_id = getattr(self, "current_row_id", None)
+        current_kind = getattr(self, "current_kind", None)
+        viewing_deleted = (
+            current_kind == "question"
+            and current_id is not None
+            and (deleted_ids is None or current_id in deleted_ids)
+        )
+        self.refresh_question_list()
+        remaining = self.question_tree.get_children()
+        if viewing_deleted:
+            if remaining:
+                item = remaining[0]
+                self.question_tree.focus(item)
+                self.question_tree.selection_set(item)
+                self._on_select(self.question_tree, "question")
+            else:
+                self._clear_current_reading()
+        elif not remaining and getattr(self, "current_data", None) is None:
+            self._clear_current_reading()
+
+    def _clear_current_reading(self):
+        """没有任何所问之事记录时，清空当前展示与吉凶徽章。"""
+        self.canvas.delete("all")
+        self.hex_title.set("尚未起卦")
+        self.hex_judgment.set("")
+        self.other_var.set("")
+        self.set_text(self.toss_text, "")
+        self.set_text(self.detail_text, "暂无卦象。点击「每日一卦」起今日卦，或在「所问之事」中占问。")
+        self.set_text(self.advice_text, "将在起卦后生成。")
+        self.set_text(self.ai_text_widget, "尚未生成 AI 解读，点击「生成解读」调用本地模型。")
+        self.current_data = None
+        self.current_row_id = None
+        self.update_fortune(None)
+        self.status_var.set("尚未起卦")
+        self.ai_btn.configure(state="disabled", text="生成解读")
+        self.ai_status_var.set("")
 
     def _on_select(self, tree, kind):
         if getattr(self, "_casting", False) or getattr(self, "_loading_list", False):
@@ -1058,8 +1160,6 @@ class DivinationApp:
                         values=(kind_name, day, created_at, shown_q, main_name, moving_count),
                         iid=f"{kind}:{rid}")
 
-        ttk.Label(win, text="双击一条记录查看完整卦象", style="Sub.TLabel", padding=(12, 0, 12, 10)).pack(anchor="w")
-
         def on_double(_event):
             item = tree.focus()
             if not item:
@@ -1081,7 +1181,70 @@ class DivinationApp:
             txt.configure(state="disabled")
             center_window(detail, win)
 
+        def refresh_history():
+            """删除后重建历史窗口列表。"""
+            tree.delete(*tree.get_children())
+            rows = []
+            for kind in ("daily", "question"):
+                q_col = "question" if kind == "question" else "''"
+                for rec in self.conn.execute(
+                    f"SELECT id, day, created_at, {q_col}, main_name, moving_count "
+                    f"FROM {self._table(kind)}"
+                ):
+                    rows.append((kind, *rec))
+            rows.sort(key=lambda r: r[3], reverse=True)
+            for kind, rid, day, created_at, question, main_name, moving_count in rows:
+                kind_name = "每日卦" if kind == "daily" else "所问事"
+                shown_q = question if (question or "").strip() else "—"
+                tree.insert("", "end",
+                            values=(kind_name, day, created_at, shown_q, main_name, moving_count),
+                            iid=f"{kind}:{rid}")
+
+        def on_right_click(event):
+            """右键菜单：仅「所问事」记录可删除。"""
+            item = tree.identify_row(event.y)
+            if not item:
+                return
+            tree.focus(item)
+            tree.selection_set(item)
+            kind, str_id = item.split(":", 1)
+            menu = tk.Menu(win, tearoff=0)
+            if kind == "question":
+                menu.add_command(
+                    label="删除这条所问之事",
+                    command=lambda: delete_one(kind, int(str_id)),
+                )
+            else:
+                menu.add_command(label="每日卦不可删除", state="disabled")
+            menu.tk_popup(event.x_root, event.y_root)
+
+        def delete_one(kind, rid):
+            if kind != "question":
+                return
+            if not messagebox.askyesno(
+                "确认删除", "确定删除这条所问之事记录吗？\n删除后不可恢复，每日卦象不受影响。",
+                parent=win,
+            ):
+                return
+            self.conn.execute("DELETE FROM question_readings WHERE id = ?", (rid,))
+            self.conn.commit()
+            refresh_history()
+            # 同步主界面的列表与当前显示
+            self.refresh_question_list()
+            if getattr(self, "current_kind", None) == "question" and getattr(self, "current_row_id", None) == rid:
+                remaining = self.question_tree.get_children()
+                if remaining:
+                    item = remaining[0]
+                    self.question_tree.focus(item)
+                    self.question_tree.selection_set(item)
+                    self._on_select(self.question_tree, "question")
+                else:
+                    self._clear_current_reading()
+
         tree.bind("<Double-1>", on_double)
+        tree.bind("<Button-3>", on_right_click)
+        ttk.Label(win, text="双击查看完整卦象 · 所问事记录可右键删除", style="Sub.TLabel",
+                  padding=(12, 0, 12, 10)).pack(anchor="w")
         center_window(win, self.root)
 
     def on_close(self):
