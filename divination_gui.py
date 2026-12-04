@@ -48,23 +48,36 @@ FONT_BODY = ("Microsoft YaHei", 10)
 FONT_SMALL = ("Microsoft YaHei", 9)
 FONT_BIG = ("Microsoft YaHei", 13, "bold")
 
-# 吉凶徽章配色
+# ============================================================
+# 主题：方案 A「清曜」— 明亮雅致 · 现代卡片风
+# 暖纸底 + 克制金铜 + 沉稳朱红，颜色集中于此便于统一调整
+# ============================================================
+BG_PAGE = "#ede8dc"        # 窗口外围底色
+BG_PAPER = "#f7f4ec"       # 主背景（暖纸）
+BG_CARD = "#ffffff"        # 卡片 / 面板
+BG_SOFT = "#faf8f2"        # 输入框 / 记录区浅底
+BG_GOLD_SOFT = "#f5eedc"   # 金色浅底（徽章说明、chip、选中行）
+FG_TEXT = "#2e2b26"        # 主文字
+FG_SUB = "#5c574e"         # 次级文字
+FG_MUTED = "#918a7c"       # 弱化文字
+ACCENT = "#a9883f"         # 金铜（主色）
+ACCENT_LIGHT = "#c9a961"   # 亮金（按钮渐变起点）
+ACCENT_LINE = "#e4d6af"    # 金色描边
+BORDER = "#eae4d7"         # 分隔线 / 边框
+MOVING = "#b5453a"         # 动爻朱红
+MOVING_SOFT = "#fbeae7"    # 动爻浅底
+WHITE = "#ffffff"
+
+# 吉凶徽章配色（方案 A：由暖金到沉稳红紫，保持等级可辨）
 FORTUNE_STYLE = {
     "大吉": ("#c0392b", "大吉"),
-    "吉": ("#d35400", "吉"),
+    "吉": ("#a9883f", "吉"),
     "小吉": ("#b7950b", "小吉"),
     "平": ("#5d6d7e", "平"),
-    "小凶": ("#7d6608", "小凶"),
+    "小凶": ("#8e6a1a", "小凶"),
     "凶": ("#8e44ad", "凶"),
     "大凶": ("#641220", "大凶"),
 }
-
-BG_PAPER = "#fdf7e8"
-BG_CARD = "#fffdf6"
-FG_TEXT = "#2c3e50"
-FG_MUTED = "#7f8c8d"
-ACCENT = "#b8860b"
-MOVING = "#c0392b"
 
 
 TABLES = {"daily": "daily_readings", "question": "question_readings"}
@@ -187,14 +200,32 @@ class DivinationApp:
         style = ttk.Style()
         style.theme_use("clam")
         style.configure("TFrame", background=BG_PAPER)
-        style.configure("Card.TFrame", background=BG_CARD, relief="groove")
+        style.configure("Card.TFrame", background=BG_CARD, relief="flat")
         style.configure("TLabel", background=BG_PAPER, foreground=FG_TEXT, font=FONT_BODY)
         style.configure("Title.TLabel", background=BG_PAPER, foreground=FG_TEXT, font=FONT_TITLE)
         style.configure("Sub.TLabel", background=BG_PAPER, foreground=FG_MUTED, font=FONT_SUB)
         style.configure("Heading.TLabel", background=BG_CARD, foreground=ACCENT, font=FONT_BIG)
-        style.configure("TButton", font=FONT_BODY, padding=6)
-        style.configure("TNotebook", background=BG_PAPER)
-        style.configure("TNotebook.Tab", font=FONT_BODY, padding=(12, 6))
+        style.configure("TButton", font=FONT_BODY, padding=6, background=BG_CARD,
+                        foreground=FG_SUB, borderwidth=1, relief="flat")
+        style.map("TButton", background=[("active", BG_GOLD_SOFT)],
+                  foreground=[("active", ACCENT)])
+        # 主操作按钮：金铜底色（方案 A 的视觉焦点）
+        style.configure("Accent.TButton", font=("Microsoft YaHei", 11, "bold"),
+                        padding=(16, 9), background=ACCENT, foreground=WHITE,
+                        borderwidth=0, relief="flat")
+        style.map("Accent.TButton", background=[("active", ACCENT_LIGHT),
+                  ("disabled", "#c9c4b8")], foreground=[("disabled", FG_MUTED)])
+        style.configure("TNotebook", background=BG_PAPER, borderwidth=0)
+        style.configure("TNotebook.Tab", font=FONT_BODY, padding=(14, 7),
+                        background="#f1ede2", foreground=FG_SUB, borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", BG_CARD)],
+                  foreground=[("selected", ACCENT)])
+        style.configure("Treeview", background=BG_CARD, foreground=FG_TEXT,
+                        fieldbackground=BG_CARD, borderwidth=0)
+        style.configure("Treeview.Heading", background=BG_SOFT, foreground=FG_SUB,
+                        font=("Microsoft YaHei", 9, "bold"), borderwidth=0)
+        style.map("Treeview", background=[("selected", BG_GOLD_SOFT)],
+                  foreground=[("selected", "#7a5e12")])
 
         self.build_ui()
         self.load_today()
@@ -224,7 +255,8 @@ class DivinationApp:
         # 第一行左：每日一卦（一键起卦，一天一次，无需输入）
         daily_box = ttk.Frame(input_bar)
         daily_box.grid(row=0, column=0, sticky="w")
-        self.daily_btn = ttk.Button(daily_box, text="每 日 一 卦", command=self.cast_daily, width=14)
+        self.daily_btn = ttk.Button(daily_box, text="✦ 每 日 一 卦", command=self.cast_daily,
+                                    style="Accent.TButton", width=15)
         self.daily_btn.pack(side="left")
         self.daily_hint_var = tk.StringVar(value="")
         ttk.Label(daily_box, textvariable=self.daily_hint_var, style="Sub.TLabel").pack(side="left", padx=(8, 0))
@@ -233,8 +265,9 @@ class DivinationApp:
         fortune_box = ttk.Frame(input_bar)
         fortune_box.grid(row=0, column=2, sticky="n")
         self.fortune_badge = tk.Label(
-            fortune_box, text="未起卦", bg="#bdc3c7", fg="white",
+            fortune_box, text="未起卦", bg="#bdb7ab", fg="white",
             font=("Microsoft YaHei", 18, "bold"), width=7, padx=10, pady=8,
+            relief="groove", bd=2,
         )
         self.fortune_badge.pack()
         self.fortune_note_var = tk.StringVar(value="")
@@ -248,12 +281,13 @@ class DivinationApp:
         q_row = ttk.Frame(q_area)
         q_row.pack(fill="x", pady=(3, 0))
         self.question_text = tk.Text(
-            q_row, height=2, width=42, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
+            q_row, height=2, width=42, font=FONT_BODY, bg=BG_SOFT, fg=FG_TEXT,
             wrap=tk.WORD, relief="solid", bd=1, padx=8, pady=4,
+            highlightbackground=BORDER, highlightthickness=1,
         )
         self.question_text.pack(side="left")
         self.question_text.bind("<Control-Return>", lambda _e: self.cast_question())
-        self.question_btn = ttk.Button(q_row, text="按所问起卦", command=self.cast_question, width=12)
+        self.question_btn = ttk.Button(q_row, text="按所问起卦 →", command=self.cast_question, width=13)
         self.question_btn.pack(side="left", padx=(8, 0))
 
         self.status_var = tk.StringVar()
@@ -297,15 +331,15 @@ class DivinationApp:
 
         self._left_wheel = _left_wheel
 
-        ttk.Label(left, text="本 卦", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(left, text="本 卦", style="Heading.TLabel").pack(anchor="center")
         self.canvas = tk.Canvas(left, width=300, height=210, bg=BG_CARD, highlightthickness=0)
         self.canvas.pack(pady=(6, 4))
 
         self.hex_title = tk.StringVar(value="尚未起卦")
         tk.Label(left, textvariable=self.hex_title, bg=BG_CARD, fg=FG_TEXT,
-                 font=FONT_BIG, wraplength=300, justify="center").pack()
+                 font=("Microsoft YaHei", 15, "bold"), wraplength=300, justify="center").pack()
         self.hex_judgment = tk.StringVar(value="")
-        tk.Label(left, textvariable=self.hex_judgment, bg=BG_CARD, fg=FG_MUTED,
+        tk.Label(left, textvariable=self.hex_judgment, bg=BG_CARD, fg=FG_SUB,
                  font=FONT_SMALL, wraplength=300, justify="center").pack(pady=(4, 8))
 
         self.other_var = tk.StringVar(value="")
@@ -315,7 +349,7 @@ class DivinationApp:
         ttk.Label(left, text="掷钱记录（自下而上）", style="Sub.TLabel").pack(anchor="w")
         # 掷钱记录固定 6 行、由外层容器统一滚动，避免嵌套滚动导致"滑不动"
         self.toss_text = tk.Text(left, height=7, font=FONT_SMALL,
-                                 bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
+                                 bg=BG_SOFT, fg=FG_SUB, wrap=tk.WORD,
                                  relief="flat", padx=8, pady=6)
         self.toss_text.pack(fill="x", pady=(0, 4))
         self.toss_text.configure(state="disabled")
@@ -341,7 +375,7 @@ class DivinationApp:
         detail_frame = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(detail_frame, text="卦爻详解")
         self.detail_text = scrolledtext.ScrolledText(detail_frame, font=FONT_BODY,
-                                                     bg="#fffef9", fg=FG_TEXT, wrap=tk.WORD,
+                                                     bg=BG_CARD, fg=FG_SUB, wrap=tk.WORD,
                                                      relief="flat", padx=12, pady=10)
         self.detail_text.pack(fill="both", expand=True)
         self.detail_text.configure(state="disabled")
@@ -349,7 +383,7 @@ class DivinationApp:
         advice_frame = ttk.Frame(self.notebook, padding=6)
         self.notebook.add(advice_frame, text="每日建议")
         self.advice_text = scrolledtext.ScrolledText(advice_frame, font=("Microsoft YaHei", 11),
-                                                     bg="#fffbe8", fg="#5d4b1f", wrap=tk.WORD,
+                                                     bg="#fdfaf0", fg="#7a5e12", wrap=tk.WORD,
                                                      relief="flat", padx=14, pady=12,
                                                      spacing1=4, spacing3=4)
         self.advice_text.pack(fill="both", expand=True)
@@ -385,7 +419,7 @@ class DivinationApp:
         self.ai_status_var = tk.StringVar(value="")
         ttk.Label(ai_frame, textvariable=self.ai_status_var, style="Sub.TLabel").pack(anchor="w", pady=(0, 4))
         self.ai_text_widget = scrolledtext.ScrolledText(ai_frame, font=FONT_BODY,
-                                                        bg="#f2f8fb", fg=FG_TEXT, wrap=tk.WORD,
+                                                        bg="#f7fafb", fg=FG_SUB, wrap=tk.WORD,
                                                         relief="flat", padx=14, pady=12,
                                                         spacing1=4, spacing3=4)
         self.ai_text_widget.pack(fill="both", expand=True)
@@ -441,12 +475,12 @@ class DivinationApp:
             width = 6 if move else 4
             left, right = (w - line_w) / 2, (w + line_w) / 2
             if yang:
-                c.create_line(left, y, right, y, fill=color, width=width)
+                c.create_line(left, y, right, y, fill=color, width=width, capstyle="round")
             else:
                 gap = 18
                 seg = (line_w - gap) / 2
-                c.create_line(left, y, left + seg, y, fill=color, width=width)
-                c.create_line(right - seg, y, right, y, fill=color, width=width)
+                c.create_line(left, y, left + seg, y, fill=color, width=width, capstyle="round")
+                c.create_line(right - seg, y, right, y, fill=color, width=width, capstyle="round")
             tag = f"第{idx + 1}爻" + (" ●动" if move else "")
             c.create_text(right + 14, y, text=tag, anchor="w", fill=color, font=FONT_SMALL)
 
@@ -631,7 +665,7 @@ class DivinationApp:
     def update_fortune(self, no=None, kind=None, when=None):
         """更新吉凶徽章：说明文字标注来源（今日卦 / 所问之事）与起卦时间。"""
         if no is None:
-            self.fortune_badge.configure(text="未起卦", bg="#bdc3c7")
+            self.fortune_badge.configure(text="未起卦", bg="#bdb7ab")
             self.fortune_note_var.set("")
             return
         level = dd.fortune_of(no)
@@ -910,7 +944,7 @@ class DivinationApp:
             detail = tk.Toplevel(win)
             detail.title(f"卦象详情 · {vals[0]} {vals[1]} {vals[2]}")
             detail.geometry("760x640")
-            txt = scrolledtext.ScrolledText(detail, font=FONT_BODY, bg="#fffef9", fg=FG_TEXT,
+            txt = scrolledtext.ScrolledText(detail, font=FONT_BODY, bg=BG_CARD, fg=FG_SUB,
                                             wrap=tk.WORD, padx=12, pady=10, relief="flat")
             txt.pack(fill="both", expand=True)
             txt.insert("1.0", rec[0])
