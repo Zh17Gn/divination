@@ -269,18 +269,27 @@ class DivinationApp:
     def build_ui(self):
         root = self.root
 
-        # ---- 顶栏：左标题，右信息卡（公历 / 农历 / 月相节气 / 实时时钟）
-        header = ttk.Frame(root, padding=(18, 14, 18, 8))
+        # ---- 顶栏：品牌 + 历法信息整合成一条带，去掉割裂的独立信息卡
+        header_wrap = ttk.Frame(root, padding=(18, 12, 18, 4))
+        header_wrap.pack(fill="x")
+        header = tk.Frame(header_wrap, bg=BG_CARD, highlightbackground=BORDER,
+                          highlightthickness=1, padx=16, pady=9)
         header.pack(fill="x")
-        header_left = ttk.Frame(header)
-        header_left.pack(side="left", anchor="n")
-        ttk.Label(header_left, text="每日算卦", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header_left, text="易经六爻 · 三枚铜钱起卦 · 每日一卦",
-                  style="Sub.TLabel").pack(anchor="w", pady=(2, 0))
 
-        info_card = tk.Frame(header, bg=BG_CARD, highlightbackground=ACCENT_LINE,
-                             highlightthickness=1, padx=14, pady=8)
-        info_card.pack(side="right", anchor="n")
+        brand = tk.Frame(header, bg=BG_CARD)
+        brand.pack(side="left")
+        brand_head = tk.Frame(brand, bg=BG_CARD)
+        brand_head.pack(anchor="w")
+        tk.Frame(brand_head, bg=ACCENT, width=4).pack(side="left", fill="y", padx=(0, 10))
+        tk.Label(brand_head, text="每日算卦", bg=BG_CARD, fg=FG_TEXT,
+                 font=FONT_TITLE).pack(side="left")
+        tk.Label(brand, text="易经六爻 · 三枚铜钱起卦 · 每日一卦", bg=BG_CARD,
+                 fg=FG_MUTED, font=FONT_SMALL).pack(anchor="w", padx=(14, 0), pady=(2, 0))
+
+        tk.Frame(header, bg=BORDER, width=1).pack(side="left", fill="y", padx=18)
+
+        info_card = tk.Frame(header, bg=BG_CARD)
+        info_card.pack(side="left", fill="x", expand=True)
         info_card.columnconfigure(0, weight=1)
         self._info_vars = {
             key: tk.StringVar(value="")
@@ -295,8 +304,9 @@ class DivinationApp:
                  fg=ACCENT, font=FONT_SMALL).grid(row=1, column=0, columnspan=2,
                                                   sticky="w", pady=(3, 0))
         tk.Label(info_card, textvariable=self._info_vars["sky"], bg=BG_CARD,
-                 fg=FG_SUB, font=FONT_SMALL).grid(row=2, column=0, columnspan=2,
-                                                  sticky="w", pady=(2, 0))
+                 fg=FG_SUB, font=FONT_SMALL, wraplength=520).grid(row=2, column=0,
+                                                                  columnspan=2,
+                                                                  sticky="w", pady=(2, 0))
         self._last_info_day = None
         self._tick_info()
 
