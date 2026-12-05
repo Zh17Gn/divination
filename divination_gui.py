@@ -366,6 +366,42 @@ class DivinationApp:
         tk.Label(g_f, textvariable=self.fortune_note_var, bg=BG_CARD, fg=FG_MUTED,
                  font=FONT_SMALL, wraplength=168, justify="center").pack(pady=(4, 0))
 
+        # ---- 黄历宜忌：紧贴吉凶下方，仿万年历的「宜 / 忌」双列小卡
+        almanac_wrap = ttk.Frame(root, padding=(18, 0, 18, 4))
+        almanac_wrap.pack(fill="x")
+        almanac_card = tk.Frame(almanac_wrap, bg=BG_CARD, highlightbackground=BORDER,
+                                highlightthickness=1, padx=14, pady=8)
+        almanac_card.pack(side="right")
+        a_head = tk.Frame(almanac_card, bg=BG_CARD)
+        a_head.pack(fill="x", pady=(0, 6))
+        tk.Label(a_head, text="今 日 黄 历", bg=BG_CARD, fg=FG_MUTED,
+                 font=("Microsoft YaHei", 9, "bold")).pack(side="left")
+        self.almanac_tag_var = tk.StringVar(value="")
+        tk.Label(a_head, textvariable=self.almanac_tag_var, bg=BG_CARD, fg=FG_MUTED,
+                 font=FONT_SMALL).pack(side="right", padx=(16, 0))
+
+        a_grid = tk.Frame(almanac_card, bg=BG_CARD)
+        a_grid.pack(fill="x")
+        a_grid.columnconfigure(0, minsize=158)
+        a_grid.columnconfigure(1, minsize=158)
+        self._almanac_cells = []
+        for row in range(2):
+            for col in range(2):
+                cell = tk.Frame(a_grid, bg=BG_CARD)
+                cell.grid(row=row, column=col, sticky="w",
+                          padx=(0 if col == 0 else 20, 0),
+                          pady=(0 if row == 0 else 7, 0))
+                kind = "宜" if col == 0 else "忌"
+                title_var = tk.StringVar(value=f"{kind}：—")
+                note_var = tk.StringVar(value="")
+                tk.Label(cell, textvariable=title_var, bg=BG_CARD,
+                         fg="#c0392b" if kind == "宜" else "#4a453d",
+                         font=("Microsoft YaHei", 11, "bold")).pack(anchor="w")
+                tk.Label(cell, textvariable=note_var, bg=BG_CARD, fg=FG_MUTED,
+                         font=FONT_SMALL).pack(anchor="w", padx=(14, 0))
+                self._almanac_cells.append((kind, title_var, note_var))
+        self._update_almanac(datetime.now())
+
         self.status_var = tk.StringVar()
         status = ttk.Label(root, textvariable=self.status_var, style="Sub.TLabel",
                            padding=(20, 2, 20, 6))
@@ -547,6 +583,21 @@ class DivinationApp:
             tree.bind("<Button-3>", self.on_question_right_click)  # 右键菜单删除
         return tree
 
+    def _update_almanac(self, moment=None):
+        """按建除十二神刷新当日黄历宜忌（宜红、忌墨，每项附小注）。"""
+        if not getattr(self, "_almanac_cells", None):
+            return
+        try:
+            data = lc.almanac(moment or datetime.now())
+        except Exception:  # noqa: BLE001 - 黄历卡片不影响核心起卦功能
+            return
+        self.almanac_tag_var.set(f"{data['jianchu']} · {data['ganzhi_day']} · "
+                                 f"{data['pengzu']}")
+        items = [data["yi"][0], data["ji"][0], data["yi"][1], data["ji"][1]]
+        for (kind, title_var, note_var), (name, note) in zip(self._almanac_cells, items):
+            title_var.set(f"{kind}：{name}")
+            note_var.set(note)
+
     # --------------------------------------------------------- 右上角时钟信息
     def _tick_info(self):
         """每秒刷新右上角信息卡（农历/月相/节气按天刷新，时钟每秒刷新）。"""
@@ -574,6 +625,7 @@ class DivinationApp:
             if term and days is not None:
                 sky[-1] = f"{term} · 距下节气 {days} 天"
             self._info_vars["sky"].set(" · ".join(sky))
+            self._update_almanac(now)
         self._info_vars["clock"].set(now.strftime("%H:%M:%S"))
         self.root.after(1000, self._tick_info)
 

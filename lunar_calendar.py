@@ -255,6 +255,103 @@ def solar_term(day):
     return SOLAR_TERMS[current_idx], days_to_next
 
 
+# ---------------------------------------------------------------- 黄历宜忌（建除十二神）
+# 依据：《协纪辨方书》建除家以「月建」与「日支」推定十二值日，
+# 建、除、满、平、定、执、破、危、成、收、开、闭周而复始。
+# 月建以「节」为界（立春建寅、惊蛰建卯……小寒建丑），非农历初一。
+JIANCHU_NAMES = ("建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭")
+
+# 每一神取两项宜、两项忌；小注为通俗解释，不是承诺结果。
+JIANCHU_RULES = {
+    "建": {"yi": [("出行", "一路顺风"), ("会亲友", "相逢有喜")],
+           "ji": [("动土", "恐伤地脉"), ("开仓", "财物流散")]},
+    "除": {"yi": [("扫舍", "焕然一新"), ("求医", "药到病除")],
+           "ji": [("嫁娶", "姻缘多波"), ("开市", "开张不利")]},
+    "满": {"yi": [("塑绘", "神像生辉"), ("会亲友", "握手言欢")],
+           "ji": [("嫁娶", "姻缘难谐"), ("开市", "买卖难成")]},
+    "平": {"yi": [("祭祀", "香火绵延"), ("修饰垣墙", "居所安稳")],
+           "ji": [("栽种", "难以生根"), ("动土", "根基不稳")]},
+    "定": {"yi": [("纳采", "姻缘可期"), ("祈福", "所愿易成")],
+           "ji": [("诉讼", "口舌难平"), ("出行", "行途多阻")]},
+    "执": {"yi": [("捕捉", "猎获有成"), ("安床", "安枕无忧")],
+           "ji": [("开市", "财源难聚"), ("迁移", "迁居不利")]},
+    "破": {"yi": [("破屋坏垣", "除旧迎新"), ("求医", "对症可愈")],
+           "ji": [("嫁娶", "姻缘易破"), ("动土", "工程易损")]},
+    "危": {"yi": [("安床", "睡梦安稳"), ("祭祀", "心诚则灵")],
+           "ji": [("登高", "慎防跌坠"), ("行船", "风波不测")]},
+    "成": {"yi": [("开市", "生意兴隆"), ("入学", "学业精进")],
+           "ji": [("诉讼", "胜负难料"), ("服药", "药效不显")]},
+    "收": {"yi": [("纳财", "财库丰盈"), ("进人口", "家宅添丁")],
+           "ji": [("出行", "事多反复"), ("安葬", "入土难安")]},
+    "开": {"yi": [("祭祀", "福泽绵长"), ("求学", "茅塞顿开")],
+           "ji": [("安葬", "惊扰先灵"), ("放水", "水流难收")]},
+    "闭": {"yi": [("修补", "补漏完固"), ("收敛", "藏锋守拙")],
+           "ji": [("开市", "闭门不利"), ("出行", "寸步难行")]},
+}
+
+# 彭祖百忌：日干、日支各自所忌之事
+PENGZU_GAN = ("开仓", "栽植", "修灶", "剃头", "受田",
+              "破券", "经络", "合酱", "汲水", "词讼")
+PENGZU_ZHI = ("问卜", "冠带", "祭祀", "穿井", "哭泣", "远行",
+              "苫盖", "服药", "安床", "会客", "吃犬", "嫁娶")
+
+
+def _julian_day_number(day):
+    """公历 date -> 当日正午儒略日数（JDN，整数）。"""
+    y, m, d = day.year, day.month, day.day
+    a = (14 - m) // 12
+    y2 = y + 4800 - a
+    m2 = m + 12 * a - 3
+    return d + (153 * m2 + 2) // 5 + 365 * y2 + y2 // 4 - y2 // 100 + y2 // 400 - 32045
+
+
+def ganzhi_day(day):
+    """日干支（以公历日界为准）：序号 = (JDN + 49) mod 60，0 为甲子。"""
+    day = day.date() if isinstance(day, datetime) else day
+    idx = (_julian_day_number(day) + 49) % 60
+    return GAN[idx % 10] + ZHI[idx % 12]
+
+
+def month_branch(day):
+    """月建地支：以十二「节」为界（立春后建寅，小寒后建丑）。"""
+    day = day.date() if isinstance(day, datetime) else day
+    term, _days = solar_term(day)
+    if term not in SOLAR_TERMS:
+        return ""
+    # 节气序号每两位同属一个节气月：小寒/大寒→丑，立春/雨水→寅……
+    return ZHI[((SOLAR_TERMS.index(term) // 2) + 1) % 12]
+
+
+def jianchu_day(day):
+    """建除十二值日名，如「满日」；建日 = 日支与月建同支。"""
+    day = day.date() if isinstance(day, datetime) else day
+    gz = ganzhi_day(day)
+    day_branch = ZHI.index(gz[1])
+    mb = month_branch(day)
+    if mb not in ZHI:
+        return ""
+    return JIANCHU_NAMES[(day_branch - ZHI.index(mb)) % 12] + "日"
+
+
+def almanac(day=None):
+    """当日黄历宜忌：依建除十二神推演，附彭祖百忌，纯本地计算。"""
+    day = day.date() if isinstance(day, datetime) else day
+    day = day or date.today()
+    gz = ganzhi_day(day)
+    jc = jianchu_day(day)
+    rules = JIANCHU_RULES.get(jc[:-1], JIANCHU_RULES["建"])
+    gan_idx = GAN.index(gz[0])
+    zhi_idx = ZHI.index(gz[1])
+    return {
+        "ganzhi_day": gz,
+        "month_branch": month_branch(day),
+        "jianchu": jc,
+        "yi": list(rules["yi"]),
+        "ji": list(rules["ji"]),
+        "pengzu": f"{gz[0]}不{PENGZU_GAN[gan_idx]} · {gz[1]}不{PENGZU_ZHI[zhi_idx]}",
+    }
+
+
 def daily_info(moment=None):
     """汇总一条信息所需数据，便于界面一次读取。"""
     moment = moment or datetime.now()
