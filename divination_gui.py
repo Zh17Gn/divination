@@ -300,15 +300,15 @@ class DivinationApp:
         self._last_info_day = None
         self._tick_info()
 
-        # ---- 控制台：一张卡片内并列三组（今日一卦 / 所问之事 / 当前吉凶）
-        console_wrap = ttk.Frame(root, padding=(18, 0, 18, 6))
-        console_wrap.pack(fill="x")
-        console = tk.Frame(console_wrap, bg=BG_CARD, highlightbackground=BORDER,
-                           highlightthickness=1, padx=16, pady=12)
-        console.pack(fill="x")
-        console.columnconfigure(0, weight=0, minsize=228)
-        console.columnconfigure(2, weight=1)
-        console.columnconfigure(4, weight=0, minsize=178)
+        # ---- 主控台：上排操作与吉凶，下排黄历宜忌，合并为一张卡片避免大块留白
+        dash_wrap = ttk.Frame(root, padding=(18, 2, 18, 6))
+        dash_wrap.pack(fill="x")
+        dash = tk.Frame(dash_wrap, bg=BG_CARD, highlightbackground=BORDER,
+                        highlightthickness=1, padx=16, pady=10)
+        dash.pack(fill="x")
+        dash.columnconfigure(0, weight=0, minsize=210)
+        dash.columnconfigure(2, weight=1)
+        dash.columnconfigure(4, weight=0, minsize=178)
 
         def group(parent, title, hint=""):
             """控制台里的一组：顶部小标题（可带右侧提示）。"""
@@ -323,10 +323,10 @@ class DivinationApp:
             return box
 
         # 组 1：每日一卦（一天一次，无需输入）
-        g_daily = group(console, "今 日 一 卦", "一天一次")
+        g_daily = group(dash, "今 日 一 卦", "一天一次")
         g_daily.grid(row=0, column=0, sticky="nsew")
         d_row = tk.Frame(g_daily, bg=BG_CARD)
-        d_row.pack(anchor="w", pady=(8, 0))
+        d_row.pack(anchor="w", pady=(6, 0))
         self.daily_btn = ttk.Button(d_row, text="✦ 每 日 一 卦", command=self.cast_daily,
                                     style="Accent.TButton")
         self.daily_btn.pack(side="left")
@@ -334,13 +334,13 @@ class DivinationApp:
         tk.Label(d_row, textvariable=self.daily_hint_var, bg=BG_CARD, fg=FG_MUTED,
                  font=FONT_SMALL).pack(side="left", padx=(8, 0))
 
-        tk.Frame(console, bg=BORDER, width=1).grid(row=0, column=1, sticky="ns", padx=18)
+        tk.Frame(dash, bg=BORDER, width=1).grid(row=0, column=1, sticky="ns", padx=18)
 
         # 组 2：所问之事（随时可多次占问）
-        g_q = group(console, "所 问 之 事", "随时可占 · Ctrl+Enter")
+        g_q = group(dash, "所 问 之 事", "随时可占 · Ctrl+Enter")
         g_q.grid(row=0, column=2, sticky="nsew")
         q_row = tk.Frame(g_q, bg=BG_CARD)
-        q_row.pack(fill="x", pady=(8, 0))
+        q_row.pack(fill="x", pady=(6, 0))
         # 先放陪按钮（right），再放输入框，窄窗口下按钮才不会被挤压变形
         self.question_btn = ttk.Button(q_row, text="起卦 →", command=self.cast_question)
         self.question_btn.pack(side="right", anchor="n", padx=(8, 0))
@@ -352,54 +352,50 @@ class DivinationApp:
         self.question_text.pack(side="left", fill="x", expand=True)
         self.question_text.bind("<Control-Return>", lambda _e: self.cast_question())
 
-        tk.Frame(console, bg=BORDER, width=1).grid(row=0, column=3, sticky="ns", padx=18)
+        tk.Frame(dash, bg=BORDER, width=1).grid(row=0, column=3, sticky="ns", padx=18)
 
         # 组 3：当前吉凶（徽章 + 来源与说明）
-        g_f = group(console, "当 前 吉 凶")
+        g_f = group(dash, "当 前 吉 凶")
         g_f.grid(row=0, column=4, sticky="nsew")
         self.fortune_badge = tk.Label(
             g_f, text="未起卦", bg="#bdb7ab", fg="white",
             font=("Microsoft YaHei", 14, "bold"), padx=16, pady=4,
         )
-        self.fortune_badge.pack(pady=(8, 0))
+        self.fortune_badge.pack(pady=(6, 0))
         self.fortune_note_var = tk.StringVar(value="")
         tk.Label(g_f, textvariable=self.fortune_note_var, bg=BG_CARD, fg=FG_MUTED,
                  font=FONT_SMALL, wraplength=168, justify="center").pack(pady=(4, 0))
 
-        # ---- 黄历宜忌：紧贴吉凶下方，仿万年历的「宜 / 忌」双列小卡
-        almanac_wrap = ttk.Frame(root, padding=(18, 0, 18, 4))
-        almanac_wrap.pack(fill="x")
-        almanac_card = tk.Frame(almanac_wrap, bg=BG_CARD, highlightbackground=BORDER,
-                                highlightthickness=1, padx=14, pady=8)
-        almanac_card.pack(side="right")
-        a_head = tk.Frame(almanac_card, bg=BG_CARD)
-        a_head.pack(fill="x", pady=(0, 6))
-        tk.Label(a_head, text="今 日 黄 历", bg=BG_CARD, fg=FG_MUTED,
-                 font=("Microsoft YaHei", 9, "bold")).pack(side="left")
+        # ---- 下排：黄历宜忌横排四格铺满卡片，宜 / 忌之间用细线分组
+        tk.Frame(dash, bg=BORDER, height=1).grid(
+            row=1, column=0, columnspan=5, sticky="ew", pady=(10, 6))
+        al = tk.Frame(dash, bg=BG_SOFT, padx=10, pady=6)
+        al.grid(row=2, column=0, columnspan=5, sticky="ew")
+        al.columnconfigure(0, weight=0)
+        for c in (1, 2, 4, 5):
+            al.columnconfigure(c, weight=1, uniform="almanac")
+        al.columnconfigure(3, weight=0)
+        al.columnconfigure(6, weight=0)
+        tk.Label(al, text="今日黄历", bg=BG_SOFT, fg=ACCENT,
+                 font=("Microsoft YaHei", 9, "bold")).grid(
+            row=0, column=0, sticky="w", padx=(0, 12))
         self.almanac_tag_var = tk.StringVar(value="")
-        tk.Label(a_head, textvariable=self.almanac_tag_var, bg=BG_CARD, fg=FG_MUTED,
-                 font=FONT_SMALL).pack(side="right", padx=(16, 0))
+        tk.Label(al, textvariable=self.almanac_tag_var, bg=BG_SOFT, fg=FG_MUTED,
+                 font=FONT_SMALL).grid(row=0, column=6, sticky="e", padx=(12, 0))
+        tk.Frame(al, bg=BORDER, width=1).grid(row=0, column=3, sticky="ns", padx=10)
 
-        a_grid = tk.Frame(almanac_card, bg=BG_CARD)
-        a_grid.pack(fill="x")
-        a_grid.columnconfigure(0, minsize=158)
-        a_grid.columnconfigure(1, minsize=158)
         self._almanac_cells = []
-        for row in range(2):
-            for col in range(2):
-                cell = tk.Frame(a_grid, bg=BG_CARD)
-                cell.grid(row=row, column=col, sticky="w",
-                          padx=(0 if col == 0 else 20, 0),
-                          pady=(0 if row == 0 else 7, 0))
-                kind = "宜" if col == 0 else "忌"
-                title_var = tk.StringVar(value=f"{kind}：—")
-                note_var = tk.StringVar(value="")
-                tk.Label(cell, textvariable=title_var, bg=BG_CARD,
-                         fg="#c0392b" if kind == "宜" else "#4a453d",
-                         font=("Microsoft YaHei", 11, "bold")).pack(anchor="w")
-                tk.Label(cell, textvariable=note_var, bg=BG_CARD, fg=FG_MUTED,
-                         font=FONT_SMALL).pack(anchor="w", padx=(14, 0))
-                self._almanac_cells.append((kind, title_var, note_var))
+        for col, kind in ((1, "宜"), (2, "宜"), (4, "忌"), (5, "忌")):
+            cell = tk.Frame(al, bg=BG_SOFT)
+            cell.grid(row=0, column=col, sticky="w")
+            title_var = tk.StringVar(value=f"{kind}：—")
+            note_var = tk.StringVar(value="")
+            tk.Label(cell, textvariable=title_var, bg=BG_SOFT,
+                     fg="#c0392b" if kind == "宜" else "#4a453d",
+                     font=("Microsoft YaHei", 11, "bold")).pack(anchor="w")
+            tk.Label(cell, textvariable=note_var, bg=BG_SOFT, fg=FG_MUTED,
+                     font=FONT_SMALL).pack(anchor="w")
+            self._almanac_cells.append((kind, title_var, note_var))
         self._update_almanac(datetime.now())
 
         self.status_var = tk.StringVar()
@@ -593,7 +589,7 @@ class DivinationApp:
             return
         self.almanac_tag_var.set(f"{data['jianchu']} · {data['ganzhi_day']} · "
                                  f"{data['pengzu']}")
-        items = [data["yi"][0], data["ji"][0], data["yi"][1], data["ji"][1]]
+        items = [data["yi"][0], data["yi"][1], data["ji"][0], data["ji"][1]]
         for (kind, title_var, note_var), (name, note) in zip(self._almanac_cells, items):
             title_var.set(f"{kind}：{name}")
             note_var.set(note)
